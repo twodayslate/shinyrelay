@@ -952,7 +952,8 @@ int NwAirDrop_Start(AirDropDestination target)
     receivedBytes = 0;
     expectedBytes = 0;
     stop = false;
-    if (xTaskCreate(worker, "airdrop", 10240, nullptr, 3, nullptr) != pdPASS) {
+    // The worker decodes ROMs while nested below the TLS and HTTP handlers.
+    if (xTaskCreate(worker, "airdrop", 12288, nullptr, 3, nullptr) != pdPASS) {
         state = AirDropFailed;
         return 1;
     }

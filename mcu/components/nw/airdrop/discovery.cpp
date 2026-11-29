@@ -12,7 +12,14 @@
 
 namespace {
 AwdlIdentity g_id;
-uint8_t reply[AWDL_TX_HEADROOM + 1280];
+// IPv6 and UDP headers, followed by the six uncompressed DNS records below.
+constexpr size_t MaxInstanceLabel = sizeof g_id.instance - 1;
+constexpr size_t ServiceNameBytes = sizeof "_airdrop._tcp.local" + 1;
+constexpr size_t InstanceNameBytes = 1 + MaxInstanceLabel + ServiceNameBytes;
+constexpr size_t HostNameBytes = MaxInstanceLabel + sizeof ".local" + 1;
+constexpr size_t MaxDnsReply = 12 + 6 * 10 + ServiceNameBytes + 5 * InstanceNameBytes +
+                               4 * HostNameBytes + 6 + sizeof AD_AIRDROP_TXT + 16 + 7 + 7;
+uint8_t reply[AWDL_TX_HEADROOM + 48 + MaxDnsReply];
 size_t replyLength;
 AdDnssdOwn own;
 constexpr size_t MaxQueriers = 8;
