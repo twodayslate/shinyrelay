@@ -31,6 +31,7 @@ int NwAirDrop_Active(void);
 int NwAirDrop_Start(AirDropDestination destination);
 void NwAirDrop_Approve(void);
 void NwAirDrop_Cancel(void);
+void NwAirDrop_MenuClosed(void);
 
 #ifdef __cplusplus
 }

@@ -305,7 +305,7 @@ OSD_Result_t AirDrop_OnButton(Button_t Button, ButtonState_t State, void *arg)
 OSD_Result_t AirDrop_OnTransition(void *arg)
 {
     (void)arg;
-    if (NwAirDrop_Active()) NwAirDrop_Cancel();
+    NwAirDrop_MenuClosed();
     ClearRows();
     return kOSD_Result_Ok;
 }

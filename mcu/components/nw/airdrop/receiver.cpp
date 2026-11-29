@@ -275,13 +275,14 @@ struct Connection {
         return true;
     }
 
-    bool response(const char *status, const void *body = nullptr, size_t size = 0)
+    bool response(const char *status, const void *body = nullptr, size_t size = 0, bool keepAlive = false)
     {
         constexpr size_t HeaderCapacity = 160;
         char message[HeaderCapacity + IdentityCapacity];
         const int length = snprintf(message, HeaderCapacity,
             "HTTP/1.1 %s\r\nContent-Type: application/octet-stream\r\n"
-            "Content-Length: %u\r\nConnection: close\r\n\r\n", status, unsigned(size));
+            "Content-Length: %u\r\nConnection: %s\r\n\r\n", status, unsigned(size),
+            keepAlive ? "keep-alive" : "close");
         if (length < 0 || size_t(length) >= HeaderCapacity || size > IdentityCapacity) return false;
         if (size) memcpy(message + length, body, size);
         return write(message, length + size);
@@ -309,6 +310,7 @@ struct Request {
     bool chunked = false;
     bool hasLength = false;
     bool expect = false;
+    bool close = false;
     uint32_t length = 0;
 
     bool parse(Connection &connection)
@@ -334,6 +336,16 @@ struct Request {
             } else if (!strcasecmp(line, "Expect")) {
                 if (strcasecmp(value, "100-continue")) return false;
                 expect = true;
+            } else if (!strcasecmp(line, "Connection")) {
+                while (*value) {
+                    value += strspn(value, ", \t");
+                    const size_t length = strcspn(value, ",");
+                    size_t tokenLength = length;
+                    while (tokenLength && (value[tokenLength - 1] == ' ' || value[tokenLength - 1] == '\t'))
+                        --tokenLength;
+                    if (tokenLength == 5 && !strncasecmp(value, "close", tokenLength)) close = true;
+                    value += length;
+                }
             }
         }
         return false;
@@ -372,6 +384,14 @@ struct Body {
         remaining -= count;
         consumed += count;
         return count;
+    }
+
+    bool drain()
+    {
+        uint8_t discard[256];
+        int count;
+        do { count = read(discard, sizeof discard); } while (count > 0);
+        return count == 0;
     }
 };
 
@@ -444,7 +464,13 @@ struct Receiver {
 
     explicit Receiver(AirDropGame &game) : game(game) {}
 
-    bool identity(Connection &conn, bool discover)
+    bool fromApprovedPeer(const sockaddr_in6 &peer) const
+    {
+        return esp_timer_get_time() < permissionUntil && peer.sin6_scope_id == permitted.sin6_scope_id &&
+               !memcmp(&peer.sin6_addr, &permitted.sin6_addr, sizeof peer.sin6_addr);
+    }
+
+    bool identity(Connection &conn, bool discover, bool keepAlive = false)
     {
         const char capabilities[] = "{\"Version\":1}";
         const AdBplistKV fields[] = {
@@ -454,28 +480,28 @@ struct Receiver {
         };
         uint8_t reply[IdentityCapacity];
         const size_t size = ad_bplist_dict(reply, sizeof reply, fields, discover ? 3 : 2);
-        const bool sent = size && conn.response("200 OK", reply, size);
-        // Allow the sender's request body to reach its delimiter before TCP closes.
-        conn.deadline = std::min(conn.deadline, esp_timer_get_time() + (discover ? 1 : 4) * Second);
-        return sent;
+        return size && conn.response("200 OK", reply, size, keepAlive);
     }
 
-    void handle(Connection &conn, const sockaddr_in6 &peer, int64_t until)
+    // A successful Ask can leave this TLS connection open for Upload.
+    bool handle(Connection &conn, const sockaddr_in6 &peer, int64_t until)
     {
         conn.deadline = std::min(until, esp_timer_get_time() + HandshakeTimeout);
         Request req;
-        if (!req.parse(conn)) return;
+        if (!req.parse(conn)) return false;
         if (req.expect) {
             constexpr char Continue[] = "HTTP/1.1 100 Continue\r\n\r\n";
-            if (!conn.write(Continue, sizeof Continue - 1)) return;
+            if (!conn.write(Continue, sizeof Continue - 1)) return false;
         }
         Body body{conn, req.chunked, req.length};
         if (!strcmp(req.route, "/Discover")) {
             if (identity(conn, true)) puts("airdrop: discovery reply sent");
+            conn.deadline = std::min(conn.deadline, esp_timer_get_time() + Second);
+            body.drain();
         } else if (!strcmp(req.route, "/Ask")) {
             if (esp_timer_get_time() < permissionUntil) {
                 conn.response("409 Conflict");
-                return;
+                return false;
             }
             approved = false;
             state = AirDropPending;
@@ -484,25 +510,32 @@ struct Receiver {
             printf("airdrop: request from %s. Use airdrop accept to receive it.\n", address);
             conn.deadline = std::min(until, esp_timer_get_time() + 25 * Second);
             while (!approved && conn.active()) vTaskDelay(pdMS_TO_TICKS(25));
-            state = AirDropListening;
             if (!approved || !conn.active()) {
+                state = AirDropListening;
                 conn.deadline = esp_timer_get_time() + Second;
                 conn.response("403 Forbidden");
-                return;
+                return false;
+            }
+            state = AirDropReceiving;
+            // Consume the full Ask body before parsing an Upload on this stream.
+            if (!body.drain() || !identity(conn, false, !req.close)) {
+                state = AirDropListening;
+                puts("airdrop: could not finish the approved request");
+                return false;
             }
             permitted = peer;
             permissionUntil = esp_timer_get_time() + 20 * Second;
-            identity(conn, false);
+            conn.deadline = permissionUntil;
+            puts("airdrop: approved, waiting for upload");
+            return !req.close;
         } else if (!strcmp(req.route, "/Upload")) {
-            if (esp_timer_get_time() >= permissionUntil ||
-                memcmp(&peer.sin6_addr, &permitted.sin6_addr, sizeof peer.sin6_addr) ||
-                peer.sin6_scope_id != permitted.sin6_scope_id) {
+            if (!fromApprovedPeer(peer)) {
                 conn.response("403 Forbidden");
-                return;
+                return false;
             }
             permissionUntil = 0;
             conn.deadline = std::min(until + 90 * Second, esp_timer_get_time() + 90 * Second);
-            state = AirDropReceiving;
+            puts("airdrop: receiving upload");
             Transfer transfer{body, {}};
             AirDropArchiveIO io{&transfer, Transfer::read, Transfer::begin, Transfer::write};
             const auto result = AirDropReadArchive(io, CF_RC_ROM_MAX);
@@ -514,15 +547,13 @@ struct Receiver {
             } else {
                 if (result == AirDropArchiveResult::NoMemory) conn.response("503 Service Unavailable");
                 else conn.response("422 Unprocessable Content");
+                printf("airdrop: upload failed (%d)\n", int(result));
                 transferFailed = true;
             }
-            return;
         } else {
             conn.response("404 Not Found");
-            return;
         }
-        uint8_t discard[256];
-        while (body.read(discard, sizeof discard) > 0) {}
+        return false;
     }
 
     struct Pending {
@@ -547,13 +578,20 @@ struct Receiver {
         int64_t lastRead = 0;
         int64_t handshakeStart = 0;
         int result = MBEDTLS_ERR_SSL_WANT_READ;
-        while (!stop && !game.size && !transferFailed && esp_timer_get_time() < end) {
+        bool awaitingUpload = false;
+        while (!stop && !game.size && !transferFailed && esp_timer_get_time() < std::max(end, permissionUntil)) {
             fd_set readable, writable;
             FD_ZERO(&readable);
             FD_ZERO(&writable);
             FD_SET(listener, &readable);
             int lastFd = listener;
             const int64_t beforePoll = esp_timer_get_time();
+            if (permissionUntil && beforePoll >= permissionUntil) {
+                permissionUntil = 0;
+                state = AirDropListening;
+                puts("airdrop: upload did not arrive before approval expired");
+            }
+            const int64_t until = std::max(end, permissionUntil);
             for (auto &entry : pending) {
                 if (entry.fd < 0) continue;
                 if (beforePoll - entry.accepted >= HandshakeTimeout) {
@@ -565,9 +603,12 @@ struct Receiver {
                     lastFd = std::max(lastFd, entry.fd);
                 }
             }
-            if (connection && !connection->active()) connection.reset();
+            if (connection && !connection->active()) {
+                connection.reset();
+                awaitingUpload = false;
+            }
             if (connection) {
-                FD_SET(connection->fd, result == MBEDTLS_ERR_SSL_WANT_WRITE ? &writable : &readable);
+                FD_SET(connection->fd, !awaitingUpload && result == MBEDTLS_ERR_SSL_WANT_WRITE ? &writable : &readable);
                 lastFd = std::max(lastFd, connection->fd);
             }
             timeval timeout{0, 100000};
@@ -587,27 +628,36 @@ struct Receiver {
                         continue;
                     }
                 }
-                if (entry.hello && (!candidate || entry.accepted > candidate->accepted)) candidate = &entry;
+                if (entry.hello && (!awaitingUpload || fromApprovedPeer(entry.peer)) &&
+                    (!candidate || entry.accepted > candidate->accepted)) candidate = &entry;
             }
             if (connection && FD_ISSET(connection->fd, &readable)) lastRead = now;
-            if (candidate && (!connection || (candidate->accepted > accepted && now - lastRead >= HandshakeIdle))) {
-                connection.emplace(candidate->fd, std::min(end, now + HandshakeTimeout));
+            if (awaitingUpload && (FD_ISSET(connection->fd, &readable) || connection->offset < connection->pending ||
+                                   mbedtls_ssl_check_pending(&connection->ssl))) {
+                awaitingUpload = handle(*connection, peer, until);
+                if (!awaitingUpload) connection.reset();
+            } else if (candidate && (!connection || awaitingUpload ||
+                                     (candidate->accepted > accepted && now - lastRead >= HandshakeIdle))) {
+                awaitingUpload = false;
+                connection.emplace(candidate->fd, std::min(until, now + HandshakeTimeout));
                 candidate->fd = -1;
                 peer = candidate->peer;
                 accepted = candidate->accepted;
                 lastRead = handshakeStart = now;
                 result = connection->start(server);
-            } else if (connection && (FD_ISSET(connection->fd, &readable) || FD_ISSET(connection->fd, &writable))) {
+            } else if (connection && !awaitingUpload &&
+                       (FD_ISSET(connection->fd, &readable) || FD_ISSET(connection->fd, &writable))) {
                 result = connection->handshake();
             }
-            if (connection && result == 0) {
+            if (connection && !awaitingUpload && result == 0) {
                 for (auto &entry : pending) entry.closeSocket();
                 printf("airdrop: TLS ready in %lu ms, %lu ms processing\n",
                        static_cast<unsigned long>((esp_timer_get_time() - handshakeStart) / 1000),
                        static_cast<unsigned long>(connection->handshakeWork / 1000));
-                handle(*connection, peer, end);
-                connection.reset();
-            } else if (connection && result != MBEDTLS_ERR_SSL_WANT_READ && result != MBEDTLS_ERR_SSL_WANT_WRITE) {
+                awaitingUpload = handle(*connection, peer, until);
+                if (!awaitingUpload) connection.reset();
+            } else if (connection && !awaitingUpload && result != MBEDTLS_ERR_SSL_WANT_READ &&
+                       result != MBEDTLS_ERR_SSL_WANT_WRITE) {
                 printf("airdrop: TLS handshake failed (%d)\n", result);
                 connection.reset();
             }
@@ -828,6 +878,13 @@ void NwAirDrop_Cancel(void)
     stop = true;
     if (previous == AirDropComplete || previous == AirDropFailed || previous == AirDropSaveFailed)
         state.compare_exchange_strong(previous, AirDropIdle);
+}
+
+void NwAirDrop_MenuClosed(void)
+{
+    const auto current = state.load();
+    if (current == AirDropStarting || current == AirDropListening || (current == AirDropPending && !approved))
+        NwAirDrop_Cancel();
 }
 
 extern "C" void NwAirDrop_Register(void)

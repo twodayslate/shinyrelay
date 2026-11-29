@@ -4,11 +4,11 @@ This opt-in ESP32 build adds **System → AirDrop** to Shiny Relay 1.1.15.
 Press **B** to choose a destination, then press **A** to listen for two minutes.
 AirDrop uses a direct Wi-Fi link and works independently of the local network.
 In Finder on your Mac, share one `.gb` or `.gbc` file via AirDrop and look for
-**Chromatic**. Press **A**
-on the console to approve the pending request. **B** cancels before the transfer
-finishes receiving. The equivalent serial console commands are
-`airdrop start [auto|device|sd|play]`, `airdrop accept`, `airdrop status`, and
-`airdrop stop`. While the receiver is listening, `airdrop status` reports
+**Chromatic**. Press **A** on the console to approve the pending request. An
+approved transfer can continue if the menu closes. Press **B** in the AirDrop
+menu to cancel before the transfer finishes receiving. The equivalent serial
+console commands are `airdrop start [auto|device|sd|play]`, `airdrop accept`,
+`airdrop status`, and `airdrop stop`. While the receiver is listening, `airdrop status` reports
 whether it has synchronized with nearby peers and is replying to discovery queries.
 
 - **Auto** (default) saves the ROM in the Chromatic's game library. It uses the
@@ -72,7 +72,7 @@ internal game data.
 
 Once the write completes, open **System → AirDrop**. The installer uses
 `mcu/build/airdrop/mcu_fw.bin` by default. On a fresh checkout, download
-`mcu_fw.bin` from the [AirDrop prerelease](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.4)
+`mcu_fw.bin` from the [AirDrop prerelease](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.5)
 and place it there, or pass `--image /path/to/mcu_fw.bin` to each install command.
 You can also build it with the command below. Use `install --official` for the
 cached public Shiny Relay release.
