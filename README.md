@@ -5,7 +5,7 @@ the ModRetro Chromatic. Open **System → AirDrop** to receive `.gb` and `.gbc`
 files. The console can save to its game library or SD card, or play from RAM.
 
 - [Local installation, build, and restore guide](docs/AIRDROP.md)
-- [Prebuilt AirDrop firmware](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.3)
+- [Prebuilt AirDrop firmware](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.4)
 
 The upstream Shiny Relay overview follows.
 

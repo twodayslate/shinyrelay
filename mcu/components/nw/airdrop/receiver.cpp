@@ -18,6 +18,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
+#include "mbedtls/ctr_drbg.h"
 #include "mbedtls/net_sockets.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/ssl.h"
@@ -58,7 +59,7 @@ std::atomic_bool stop;
 std::atomic_bool approved;
 bool radioNeedsCleanup; // Only accessed by the receive worker.
 
-int randomBytes(void *, unsigned char *buffer, size_t size)
+int radioEntropy(void *, unsigned char *buffer, size_t size)
 {
     esp_fill_random(buffer, size);
     return 0;
@@ -69,6 +70,7 @@ struct TlsServer {
     mbedtls_pk_context key;
     mbedtls_ssl_config config;
     mbedtls_ssl_cache_context cache;
+    mbedtls_ctr_drbg_context rng;
 
     TlsServer()
     {
@@ -76,6 +78,7 @@ struct TlsServer {
         mbedtls_pk_init(&key);
         mbedtls_ssl_config_init(&config);
         mbedtls_ssl_cache_init(&cache);
+        mbedtls_ctr_drbg_init(&rng);
     }
 
     ~TlsServer()
@@ -84,13 +87,18 @@ struct TlsServer {
         mbedtls_ssl_config_free(&config);
         mbedtls_pk_free(&key);
         mbedtls_x509_crt_free(&cert);
+        mbedtls_ctr_drbg_free(&rng);
     }
 
     int init()
     {
-        int error = mbedtls_pk_setup(&key, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
+        static constexpr unsigned char Personalization[] = "Chromatic AirDrop TLS";
+        int error = mbedtls_ctr_drbg_seed(&rng, radioEntropy, nullptr, Personalization,
+                                           sizeof Personalization - 1);
         if (error) return error;
-        error = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(key), randomBytes, nullptr);
+        error = mbedtls_pk_setup(&key, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
+        if (error) return error;
+        error = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(key), mbedtls_ctr_drbg_random, &rng);
         if (error) return error;
 
         mbedtls_x509write_cert writer;
@@ -111,7 +119,7 @@ struct TlsServer {
         // no extension is set. Advertise this key for server signatures only.
         if (!error) error = mbedtls_x509write_crt_set_basic_constraints(&writer, 0, -1);
         if (!error) error = mbedtls_x509write_crt_set_key_usage(&writer, MBEDTLS_X509_KU_DIGITAL_SIGNATURE);
-        if (!error) error = mbedtls_x509write_crt_der(&writer, der, sizeof der, randomBytes, nullptr);
+        if (!error) error = mbedtls_x509write_crt_der(&writer, der, sizeof der, mbedtls_ctr_drbg_random, &rng);
         mbedtls_x509write_crt_free(&writer);
         if (error <= 0) return error ? error : -1;
         error = mbedtls_x509_crt_parse_der(&cert, der + sizeof der - error, error);
@@ -119,9 +127,12 @@ struct TlsServer {
         error = mbedtls_ssl_config_defaults(&config, MBEDTLS_SSL_IS_SERVER,
                                            MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
         if (error) return error;
-        mbedtls_ssl_conf_rng(&config, randomBytes, nullptr);
+        mbedtls_ssl_conf_rng(&config, mbedtls_ctr_drbg_random, &rng);
         mbedtls_ssl_conf_authmode(&config, MBEDTLS_SSL_VERIFY_NONE);
         mbedtls_ssl_conf_min_tls_version(&config, MBEDTLS_SSL_VERSION_TLS1_2);
+        static const char *protocols[] = {"http/1.1", nullptr};
+        error = mbedtls_ssl_conf_alpn_protocols(&config, protocols);
+        if (error) return error;
         mbedtls_ssl_cache_set_max_entries(&cache, 2);
         mbedtls_ssl_conf_session_cache(&config, &cache, mbedtls_ssl_cache_get, mbedtls_ssl_cache_set);
         return mbedtls_ssl_conf_own_cert(&config, &cert, &key);
@@ -133,6 +144,7 @@ struct Connection {
     mbedtls_net_context net;
     mbedtls_ssl_context ssl;
     int64_t deadline;
+    int64_t handshakeWork = 0;
     uint8_t buffer[1024];
     size_t pending = 0;
     size_t offset = 0;
@@ -178,7 +190,9 @@ struct Connection {
     {
         int error = flushHandshake();
         if (error) return error;
+        const int64_t start = esp_timer_get_time();
         const int result = mbedtls_ssl_handshake(&ssl);
+        handshakeWork += esp_timer_get_time() - start;
         error = flushHandshake();
         if (error) return error;
         if (!result) mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send, mbedtls_net_recv, nullptr);
@@ -588,8 +602,9 @@ struct Receiver {
             }
             if (connection && result == 0) {
                 for (auto &entry : pending) entry.closeSocket();
-                printf("airdrop: TLS ready in %lu ms\n",
-                       static_cast<unsigned long>((esp_timer_get_time() - handshakeStart) / 1000));
+                printf("airdrop: TLS ready in %lu ms, %lu ms processing\n",
+                       static_cast<unsigned long>((esp_timer_get_time() - handshakeStart) / 1000),
+                       static_cast<unsigned long>(connection->handshakeWork / 1000));
                 handle(*connection, peer, end);
                 connection.reset();
             } else if (connection && result != MBEDTLS_ERR_SSL_WANT_READ && result != MBEDTLS_ERR_SSL_WANT_WRITE) {

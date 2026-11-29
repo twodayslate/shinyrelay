@@ -72,7 +72,7 @@ internal game data.
 
 Once the write completes, open **System → AirDrop**. The installer uses
 `mcu/build/airdrop/mcu_fw.bin` by default. On a fresh checkout, download
-`mcu_fw.bin` from the [AirDrop prerelease](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.3)
+`mcu_fw.bin` from the [AirDrop prerelease](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.4)
 and place it there, or pass `--image /path/to/mcu_fw.bin` to each install command.
 You can also build it with the command below. Use `install --official` for the
 cached public Shiny Relay release.
@@ -111,10 +111,12 @@ the layout.
 
 The ESP32 cross-build, AirDrop advertisement encoding, and DvZip/CPIO decoder
 passed their checks. The app-only USB install, reboot, and AirDrop listener
-passed on a physical Chromatic with FPGA 18.36. Finder on macOS 27.2.1 completed
-discovery over the direct Wi-Fi link and showed **Chromatic** under **Other
-Devices**. File transfer and saving still need end-to-end testing. The receiver
-uses the nearby-device mode with a temporary certificate and local approval.
+passed on a physical Chromatic with FPGA 18.36. Finder on macOS 27.2.1 listed
+**Chromatic** under **Other Devices**. With Preview 4, macOS completed discovery
+on two fresh listen windows in under 15 seconds each. Finder can time out and
+retry before the console appears. File transfer and saving still need
+end-to-end testing. The receiver uses the nearby-device mode with a temporary
+certificate and local approval.
 
 ## Test the archive reader on a host
 
