@@ -28,13 +28,16 @@ while the receiver owns the radio.
 
 ## Install locally over USB
 
-Run these commands from the project root. The local scripts use a USB data
-cable and a powered-on Chromatic. The firmware install and subsequent AirDrop
+Run these commands from the project root. Use a USB data cable, switch the
+Chromatic on, and keep it connected until the script finishes. Use charged or
+fresh batteries. The firmware install and subsequent AirDrop
 transfers can both run offline after setup. Setup downloads the ESP32 tools and
-caches the verified Shiny Relay 1.1.15 and FPGA 18.36 release files.
+caches the verified Shiny Relay 1.1.15 and FPGA 18.36 release files. On macOS,
+`setup --fpga` installs openFPGALoader via Homebrew for the FPGA checks. The
+script uses an existing copy if it is already on your `PATH`.
 
 ```sh
-./tools/chromatic-airdrop setup
+./tools/chromatic-airdrop setup --fpga
 ./tools/chromatic-airdrop check
 ```
 
@@ -46,15 +49,20 @@ the operation. The second backs up the ESP32 and writes the AirDrop app.
 ./tools/chromatic-airdrop install --apply
 ```
 
+The installer checks the Chromatic's USB identity, ESP32 model and revision,
+flash capacity and ID, FPGA model and flash ID, and ESP32 boot security
+settings. It verifies that the USB interfaces belong to the same console and
+validates the backup before writing. Pass `--sha256` with the release checksum
+to require an exact match for the app image.
+
 For a first install from stock firmware or an older layout, use `--bootstrap`.
-On macOS, `setup --fpga` installs openFPGALoader via Homebrew. If openFPGALoader
-is already on your `PATH`, the script uses that copy. The bootstrap writes both
-chips after backing them up. On the Shiny Relay recovery/full FPGA layout, it
-copies the existing game area that fits below both FPGA image slots. Keep the
-first full backup to recover your previous firmware and internal game data.
+The bootstrap reads the FPGA flash twice and compares the copies. It then
+writes both chips after verifying both backups. On the Shiny Relay recovery/full
+FPGA layout, it copies the existing game area that fits below both FPGA image
+slots. Keep the first full backup to recover your previous firmware and
+internal game data.
 
 ```sh
-./tools/chromatic-airdrop setup --fpga
 ./tools/chromatic-airdrop install --bootstrap
 ./tools/chromatic-airdrop install --bootstrap --apply
 ```

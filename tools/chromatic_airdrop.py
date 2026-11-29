@@ -139,11 +139,30 @@ def identify_esp(port):
     details = esp(port, "flash_id", capture=True)
     mac = re.search(rf"^MAC:\s*({MAC})\s*$", details, re.I | re.M)
     if not (mac and re.search(r"Chip is ESP32-U4WDH \(revision v3\.\d+\)", details)
+            and re.search(r"^Features:.*\bEmbedded Flash\b", details, re.M)
             and re.search(r"^Manufacturer:\s*(20|46)\s*$", details, re.I | re.M)
             and re.search(r"^Device:\s*4016\s*$", details, re.I | re.M)
             and "Detected flash size: 4MB" in details):
         raise Error(f"Unrecognized Chromatic ESP32 or flash chip.\n{details.strip()}")
     return mac[1].lower()
+
+
+def check_esp_security(port):
+    fields = ("ABS_DONE_0", "ABS_DONE_1", "FLASH_CRYPT_CNT", "SECURE_VERSION")
+    with tempfile.TemporaryDirectory() as tmp:
+        summary = Path(tmp) / "efuses.json"
+        run(sys.executable, "-m", "espefuse", "--chip", "esp32", "--port", port,
+            "--baud", "115200", "summary", "--format", "json", "--file", str(summary),
+            *fields, capture=True)
+        fuses = json.loads(summary.read_text())
+    if any(not fuses[name]["readable"] for name in fields):
+        raise Error("Could not verify the ESP32's boot security configuration.")
+    if fuses["ABS_DONE_0"]["value"] or fuses["ABS_DONE_1"]["value"]:
+        raise Error("Secure boot is enabled. This installer requires a Chromatic that accepts the unsigned app.")
+    if bin(int(fuses["FLASH_CRYPT_CNT"]["value"])).count("1") % 2:
+        raise Error("ESP32 flash encryption is enabled. This installer writes unencrypted images.")
+    if fuses["SECURE_VERSION"]["value"]:
+        raise Error("The ESP32 has a nonzero anti-rollback version. This installer requires the stock fuse setting.")
 
 
 def has_relay_partitions(port):
@@ -171,7 +190,7 @@ def fpga(*args, timeout=300):
 
 def identify_fpga():
     bridges = run(fpga_loader(), "--scan-usb", capture=True)
-    if len(re.findall(r"(?:0x)?33aa:(?:0x)?0120\b", bridges, re.I)) != 1:
+    if len(re.findall(r"^\s*\d+\s+\d+\s+(?:0x)?33aa:(?:0x)?0120\b", bridges, re.I | re.M)) != 1:
         raise Error("Connect exactly one Chromatic GWU2X USB bridge.")
     output = fpga("--detect")
     ids = re.findall(r"\bidcode\s+(?:0x)?([0-9a-f]+)\b", output, re.I)
@@ -179,9 +198,9 @@ def identify_fpga():
         raise Error(f"Unrecognized Chromatic FPGA.\n{output.strip()}")
 
 
-def dump_fpga(path, paired_port=None):
+def dump_fpga(path, paired_port=None, size=FLASH_SIZE):
     identify_fpga()
-    args = ("--dump-flash", "--file-size", str(FLASH_SIZE), str(path))
+    args = ("--dump-flash", "--file-size", str(size), str(path))
     if paired_port is None:
         output = fpga(*args, timeout=900)
     else:
@@ -209,9 +228,28 @@ def dump_fpga(path, paired_port=None):
         if not serial_disconnected:
             raise Error("Could not confirm that the FPGA bridge and the serial port belong to the same Chromatic.")
     if (not re.search(r"JEDEC ID:\s*0xef4016\b", output, re.I)
-            or not path.is_file() or path.stat().st_size != FLASH_SIZE):
+            or not path.is_file() or path.stat().st_size != size):
         raise Error(f"Could not read a complete, recognized Chromatic FPGA flash.\n{output.strip()}")
     return path.read_bytes()
+
+
+def check_esp_backup(data):
+    if len(data) != FLASH_SIZE or data[0x1000] != 0xE9:
+        raise Error("The ESP32 backup is incomplete or has no bootloader at 0x1000.")
+    table = data[0x8000:0x8C00]
+    for offset in range(0, len(table), 32):
+        entry = table[offset:offset + 32]
+        if entry[:2] == b"\xeb\xeb":
+            if offset and hashlib.md5(table[:offset], usedforsecurity=False).digest() == entry[16:]:
+                return
+            break
+        if entry[:2] != b"\xaa\x50":
+            break
+        start = int.from_bytes(entry[4:8], "little")
+        size = int.from_bytes(entry[8:12], "little")
+        if not size or start + size > FLASH_SIZE:
+            break
+    raise Error("The ESP32 backup does not contain a valid, checksummed partition table.")
 
 
 def crc16(data):
@@ -283,17 +321,23 @@ def make_backup(port, mac, destination, include_fpga):
     print(f"Backing up firmware to {path}", flush=True)
     esp_image = path / "esp.bin"
     esp(port, "read_flash", "0", hex(FLASH_SIZE), str(esp_image), timeout=900)
+    check_esp_backup(esp_image.read_bytes())
     files = [esp_image]
     if include_fpga:
         fpga_image = path / "fpga.bin"
-        print("Reading the FPGA flash over JTAG.", flush=True)
-        check_fpga_image(dump_fpga(fpga_image, paired_port=port))
+        print("Reading the FPGA flash twice over JTAG.", flush=True)
+        original = dump_fpga(fpga_image, paired_port=port)
+        check_fpga_image(original)
+        with tempfile.TemporaryDirectory() as tmp:
+            if dump_fpga(Path(tmp) / "verify.bin", paired_port=serial_port(wait=15)) != original:
+                raise Error("The two FPGA backup reads differ.")
         matches_mac(serial_port(wait=10), mac)
         files.append(fpga_image)
     entries = {entry.name: fingerprint(entry.read_bytes()) for entry in files}
     if any(size != FLASH_SIZE for size, _ in entries.values()):
         raise Error(f"Incomplete flash backup in {path}.")
     (path / "backup.json").write_text(json.dumps({"format": 1, "esp_mac": mac, "files": entries}, indent=2) + "\n")
+    load_backup(path)
     print(f"Backup verified at {path}", flush=True)
     return path
 
@@ -308,6 +352,7 @@ def load_backup(path):
         actual = fingerprint((path / name).read_bytes())
         if actual[0] != FLASH_SIZE or list(actual) != saved:
             raise Error(f"Backup verification failed for {name}.")
+    check_esp_backup((path / "esp.bin").read_bytes())
     if "fpga.bin" in entries:
         check_fpga_image((path / "fpga.bin").read_bytes())
     return info["esp_mac"].lower(), "fpga.bin" in entries
@@ -340,9 +385,12 @@ def relay_fpga_ready(version):
 def install(args):
     app = asset(STOCK_APP) if args.official else args.image.resolve()
     data = app.read_bytes()
-    if (data[:1] != b"\xe9" or data[0x20:0x24] != b"\x32\x54\xcd\xab"
+    if (data[:1] != b"\xe9" or data[12:14] != b"\x00\x00" or data[0x20:0x24] != b"\x32\x54\xcd\xab"
             or len(data) > APP_SLOT_SIZE):
         raise Error(f"Invalid ESP32 app or image too large for the app partition at {app}.")
+    digest = hashlib.sha256(data).hexdigest()
+    if args.sha256 and digest != args.sha256.lower():
+        raise Error(f"ESP32 app SHA-256 differs from the requested checksum: {digest}")
     info = run(sys.executable, "-m", "esptool", "--chip", "esp32", "image_info", str(app), capture=True)
     if not re.search(r"Validation Hash:\s*[\da-f]+\s*\(valid\)", info, re.I):
         raise Error(f"Invalid ESP32 image validation hash.\n{info.strip()}")
@@ -350,22 +398,30 @@ def install(args):
     if args.bootstrap:
         esp_files[:0] = [(0x1000, asset(BOOTLOADER)), (0x8000, asset(PARTITION_TABLE))]
         payloads = fpga_payloads()
-        identify_fpga()
 
+    identify_fpga()
     port = serial_port()
     running = versions(port)
     mac = identify_esp(port)
     if not args.bootstrap and not (has_relay_partitions(port) and relay_fpga_ready(running)):
         raise Error("Could not confirm a compatible Shiny Relay layout and FPGA version over USB. "
                     "Review the install --bootstrap plan first.")
-    print(f"Chromatic {mac} on {port}")
+    check_esp_security(port)
+    print(f"Verified Chromatic FPGA GW5A-25 and ESP32-U4WDH rev. 3 with 4 MiB flash on {port} ({mac}).")
     print("Plan: " + ("back up both chips, install the Shiny Relay FPGA and ESP32 firmware."
                        if args.bootstrap else "back up the ESP32, install the app, and reset the OTA selection."))
     print(f"App image: {app}")
+    print(f"App SHA-256: {digest}")
     if not args.apply:
         print("Run the same command with --apply to write the firmware.")
         return
 
+    if not args.bootstrap:
+        print("Checking the FPGA flash ID and its association with the USB serial port.", flush=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            dump_fpga(Path(tmp) / "probe.bin", paired_port=port, size=0x10000)
+        port = serial_port(wait=15)
+        matches_mac(port, mac)
     backup = make_backup(port, mac, args.backup_dir, args.bootstrap)
     with tempfile.TemporaryDirectory() as tmp:
         checked_app = Path(tmp) / "mcu_fw.bin"
@@ -391,6 +447,8 @@ def restore(args):
     port = serial_port(allow_missing=args.fpga_only)
     if port is not None:
         matches_mac(port, mac)
+        if not args.fpga_only:
+            check_esp_security(port)
     if include_fpga:
         identify_fpga()
     parts = "FPGA" if args.fpga_only else ("FPGA and ESP32" if include_fpga else "ESP32")
@@ -428,6 +486,7 @@ def main():
     selection = installer.add_mutually_exclusive_group()
     selection.add_argument("--official", action="store_true", help="Install the pinned public app without AirDrop.")
     selection.add_argument("--image", type=Path, default=BUILD / "airdrop/mcu_fw.bin", help="ESP32 app image path.")
+    installer.add_argument("--sha256", help="Require the ESP32 app to match this SHA-256 checksum.")
     rollback = commands.add_parser("restore", help="Plan or restore a backup to the same console.")
     rollback.add_argument("backup", type=Path, help="Backup directory containing backup.json.")
     rollback.add_argument("--fpga-only", action="store_true", help="Recover the FPGA when its USB serial port is unavailable.")
