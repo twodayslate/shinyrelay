@@ -15,6 +15,8 @@ typedef enum {
     AirDropFailed,
     AirDropSaveFailed,
     AirDropApproved,
+    AirDropConfirmCartridge,
+    AirDropWritingCartridge,
 } AirDropState;
 
 typedef enum {
@@ -22,16 +24,20 @@ typedef enum {
     AirDropDevice,
     AirDropSdCard,
     AirDropPlayNow,
+    AirDropCartridge,
     AirDropDestinationCount,
 } AirDropDestination;
 
 AirDropState NwAirDrop_State(void);
 AirDropDestination NwAirDrop_Destination(void);
 const char *NwAirDrop_ResultText(void);
+const char *NwAirDrop_CartridgeTitle(void);
 int NwAirDrop_Progress(void);
 int NwAirDrop_Active(void);
+int NwAirDrop_CartridgeSupported(void);
 int NwAirDrop_Start(AirDropDestination destination);
 void NwAirDrop_Approve(void);
+void NwAirDrop_ConfirmCartridge(void);
 void NwAirDrop_Cancel(void);
 void NwAirDrop_MenuClosed(void);
 

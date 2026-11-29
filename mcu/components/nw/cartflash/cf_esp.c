@@ -157,6 +157,7 @@ int cf_cfi_regions(const uint8_t cfi[128], cf_region_t *r, int max, uint32_t *si
     else return -1;
 #define B(w) cfi[(w) * s]
     if (0x30 + 4 * (max - 1) >= 128 / s) max = (128 / s - 0x31) / 4 + 1;
+    if (B(0x27) >= 32) return -1;
     *size = 1u << B(0x27);
     int n = B(0x2C);
     if (n < 1 || n > max) return -1;
@@ -176,6 +177,12 @@ const cf_chip_t *cf_chip_match(const uint8_t id[16])
         if (k->id_len && !memcmp(id, k->id, k->id_len)) return k;
     }
     return NULL;
+}
+
+const cf_chip_t *cf_chip_devday(void)
+{
+    const uint8_t id[16] = { 0x9D, 0x9D, 0x7E, 0x7E };
+    return cf_chip_match(id);
 }
 
 static void logf_(cf_esp_t *c, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -645,7 +652,9 @@ static void begin_stream(cf_esp_t *c)
     int left = 0;
     for (int i = 1; i < c->s_nblk; i++) if (!done_get(c, i)) left++;
     logf_(c, "cf: stream \"%s\": %u bytes from %s, %d blocks (%d to write%s), crc32 %08x", c->j.strm_title, (unsigned)size,
-          c->j.strm_src == 2 ? "the staged image" : c->j.strm_src == CF_SRC_WIFI_STAGED ? "the downloaded image (staged)" : c->j.strm_src ? "USB" : "the gateway", c->s_nblk, left + 1, c->resume ? ", resuming" : "", (unsigned)c->j.strm_crc32);
+          c->j.strm_src == 2 ? "the staged image" : c->j.strm_src == CF_SRC_WIFI_STAGED ? "the downloaded image (staged)" :
+          c->j.strm_src == CF_SRC_AIRDROP ? "AirDrop (PSRAM)" : c->j.strm_src ? "USB" : "the gateway",
+          c->s_nblk, left + 1, c->resume ? ", resuming" : "", (unsigned)c->j.strm_crc32);
     c->ph = CF_PH_STREAM;
     c->s_have = 0; c->s_wait_t0 = 0; c->retry = 0; c->step = 0; c->pos = 0;
     c->s_probed = c->resume ? 1 : 0;      /* a resumed write has no first block already: nothing left to protect */
@@ -2036,6 +2045,7 @@ static void on_hello(cf_esp_t *c, const uint8_t *r, uint16_t n)
 
 static void on_id(cf_esp_t *c, uint8_t res, const uint8_t *r, uint16_t n)
 {
+    const int airdrop = c->j.job == CF_JOB_STREAM && c->j.strm_src == CF_SRC_AIRDROP;
     if (n < CF_ID_RESULT || res == CF_R_RESET || !r[144]) {
         logf_(c, "cf: the chip did not return to read mode after ID: stop (power-cycle the console)");
         finish(c, CF_D_FAILED);
@@ -2051,6 +2061,11 @@ static void on_id(cf_esp_t *c, uint8_t res, const uint8_t *r, uint16_t n)
             return;
         }
         if (k->cmdset != c->last.cmdset) { finish(c, CF_D_WRONG_CHIP); return; }
+        if (airdrop && (k != cf_chip_devday() || !k->verified || !k->geometry_from_cfi)) {
+            logf_(c, "cf: AirDrop requires a verified DevDay cartridge");
+            finish(c, CF_D_WRONG_CHIP);
+            return;
+        }
         if (!k->verified && !k->bottom_test && !c->opt.allow_unverified) {
             logf_(c, "cf: %s is not verified on a real cart yet: refused", k->part);
             finish(c, CF_D_WRONG_CHIP);
@@ -2070,6 +2085,11 @@ static void on_id(cf_esp_t *c, uint8_t res, const uint8_t *r, uint16_t n)
         if (nr < 1 || sz != c->chip->size) {
             logf_(c, "cf: %s: CFI geometry unreadable / size %u != %u: refused", c->chip->part,
                   (unsigned)sz, (unsigned)c->chip->size);
+            finish(c, CF_D_WRONG_CHIP);
+            return;
+        }
+        if (airdrop && (nr != 1 || r2[0].size != 0x10000u || r2[0].count != 64)) {
+            logf_(c, "cf: unexpected DevDay CFI erase geometry: refused");
             finish(c, CF_D_WRONG_CHIP);
             return;
         }
@@ -2676,6 +2696,11 @@ int cf_esp_pending(const cf_esp_t *c, uint8_t *job, uint8_t *phase)
 
 int cf_esp_arm(cf_esp_t *c, const cf_job_t *job)
 {
+    const int airdrop = job->job == CF_JOB_STREAM && job->strm_src == CF_SRC_AIRDROP;
+    const int airdrop_job = c->j.job == CF_JOB_STREAM && c->j.strm_src == CF_SRC_AIRDROP;
+    if ((c->armed || c->done_pending || c->probe_armed) && (airdrop || airdrop_job)) return CF_D_ABORTED;
+    if (airdrop && (!job->strm_have_sha || job->allow_unverified || job->gen ||
+                    job->ram_clear || job->gb_timed || job->strm_size > 0x400000u)) return CF_D_BAD_IMAGE;
     if (job->job == CF_JOB_RESTORE && !c->j.bak_ok) return CF_D_NO_BACKUP;
     if (job->job == CF_JOB_INSTALL && !c->h.img_size) return CF_D_BAD_IMAGE;
     if (cf_esp_pending(c, NULL, NULL) && job->job == CF_JOB_BACKUP) return CF_D_ABORTED;   /* resume or restore first */
@@ -2684,6 +2709,8 @@ int cf_esp_arm(cf_esp_t *c, const cf_job_t *job)
         const int spend = cf_esp_stream_pending(c, NULL, NULL, NULL);
         /* an unfinished streamed install: only the SAME image may go on; anything else waits for a cancel */
         if (spend && !(job->job == CF_JOB_STREAM && !strcmp(job->strm_id, c->j.strm_id) && job->strm_size == c->j.strm_size && job->strm_crc32 == c->j.strm_crc32)) return CF_D_ABORTED;
+        if (spend && (airdrop || airdrop_job) &&
+            (!airdrop || !airdrop_job || memcmp(job->strm_sha, c->j.strm_sha, 32))) return CF_D_ABORTED;
         if (pend && !spend && job->job >= CF_JOB_RAMDUMP) return CF_D_ABORTED;              /* never over a pending write */
     }
     if (job->job == CF_JOB_STREAM && (!job->strm_id[0] || job->strm_size < 0x8000u)) return CF_D_BAD_IMAGE;
@@ -2707,6 +2734,7 @@ int cf_esp_arm(cf_esp_t *c, const cf_job_t *job)
        written from the staging area): the blocks already done stay done */
     if (job->job == CF_JOB_STREAM && cf_esp_stream_pending(c, NULL, NULL, NULL)) c->j.strm_src = job->strm_src;
     c->j.job = job->job;
+    if (airdrop) c->st.result = 0xEE;  /* Distinguish a writer timeout from an earlier successful job. */
     jr_save(c);
     c->armed = 1;
     c->session = 0;

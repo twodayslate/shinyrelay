@@ -20,9 +20,17 @@ peers and is replying to discovery queries.
 - **SD card** saves to `/GAMES` using the received filename, with a suffix
   added when the name is already taken.
 - **Play now** launches the ROM from RAM for the current play session.
+- **Cartridge** is reserved for the DevDay cartridge. This destination stays
+  hidden until the ISSI IS29GL032 profile is verified on hardware. The console
+  receives the entire ROM before asking you to overwrite the cartridge. It
+  checks the flash ID and erase geometry, then programs the ROM in 1 KiB
+  chunks from FPGA RAM. It leaves the cartridge's save RAM alone and verifies
+  the written ROM before reporting success. After an interrupted cartridge
+  write, send the same ROM again to resume.
 
-Saved games appear under **System → Games**. If a selected destination cannot
-save the ROM, check the result on the Chromatic. The sender's completion
+Games saved to the internal library or SD card appear under **System → Games**.
+If a selected destination cannot save the ROM, check the result on the
+Chromatic. The sender's completion
 indicates that the ROM arrived. The console shows the result of saving it.
 
 The receiver accepts one ROM from a DvZip-compressed or stored CPIO archive.

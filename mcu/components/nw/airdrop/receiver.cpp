@@ -34,6 +34,7 @@ extern "C" {
 #include "cf_esp.h"
 #include "cf_inflate.h"
 #include "cf_rc_dev.h"
+#include "cf_sha256.h"
 #include "cwl.h"
 #include "cwl_online.h"
 #include "cwl_priv.h"
@@ -42,7 +43,10 @@ extern "C" {
 
 int CfDev_FpgaVersion(unsigned *major, unsigned *minor);
 int CfDev_FpgaRecovery(void);
-int CfDev_ShareOthersBusy(void);
+int CfDev_AirDropBusy(int cartridge);
+int CfDev_AirDropCartSupported(void);
+const char *CfDev_AirDropCartWrite(uint32_t size, uint32_t crc, const uint8_t sha[32],
+                                  const char *title, void (*pct)(int));
 }
 
 void AirDropStartDiscovery(const AwdlIdentity &identity);
@@ -63,15 +67,21 @@ std::atomic<AirDropState> state{AirDropIdle};
 std::atomic<AirDropDestination> destination{AirDropAuto};
 std::atomic<AirDropSaveResult> saveResult{AirDropSaveResult::None};
 std::atomic<const char *> receiveError{nullptr};
+std::atomic<const char *> saveError{nullptr};
 std::atomic<uint32_t> receivedBytes{0};
 std::atomic<uint32_t> expectedBytes{0};
+std::atomic<int> cartridgeProgress{0};
+char cartridgeTitle[17];
 std::atomic_bool stop;
 bool radioNeedsCleanup; // Only accessed by the receive worker.
 
 bool activeState(AirDropState current)
 {
-    return (current >= AirDropStarting && current <= AirDropSaving) || current == AirDropApproved;
+    return (current >= AirDropStarting && current <= AirDropSaving) || current == AirDropApproved ||
+           current == AirDropConfirmCartridge || current == AirDropWritingCartridge;
 }
+
+bool toCartridge() { return destination.load() == AirDropCartridge; }
 
 int radioEntropy(void *, unsigned char *buffer, size_t size)
 {
@@ -444,6 +454,7 @@ struct Transfer {
     AirDropGame game;
     uint32_t written = 0;
     bool ramHeld = false;
+    cf_sha256_t hash{};
     uint8_t header[0x150] = {};
 
     ~Transfer()
@@ -458,7 +469,9 @@ struct Transfer {
 
     static bool begin(void *context, uint32_t size, const char *basename)
     {
-        auto &game = static_cast<Transfer *>(context)->game;
+        auto &self = *static_cast<Transfer *>(context);
+        auto &game = self.game;
+        if (toCartridge()) cf_sha256_init(&self.hash);
         game.size = size;
         expectedBytes = size;
         const char *extension = !strcasecmp(strrchr(basename, '.'), ".gbc") ? ".gbc" : ".gb";
@@ -471,6 +484,7 @@ struct Transfer {
     {
         auto &self = *static_cast<Transfer *>(context);
         if (!self.body.conn.active()) return false;
+        if (toCartridge()) cf_sha256_update(&self.hash, data, size);
         if (self.written < sizeof self.header) {
             const size_t take = std::min<size_t>(size, sizeof self.header - self.written);
             memcpy(self.header + self.written, data, take);
@@ -479,9 +493,11 @@ struct Transfer {
             const uint8_t *cart = self.header + 0x100;
             sdc_hdr_t info;
             if (!cf_header_ok(cart) || sdc_hdr_parse(self.header, self.game.size, &info) ||
-                CfDev_ShareOthersBusy()) return false;
+                CfDev_AirDropBusy(toCartridge())) return false;
             cf_title_from_header(cart, self.game.title);
             self.game.saveSize = cf_lib_cart_save(info.type, info.ramsz);
+            self.game.fitsCartridge = info.mbc == 5 && info.ramsz <= 3 &&
+                                      info.rom_banks * 0x4000u == self.game.size;
             if (CfRc_RamPut(0, self.header, sizeof self.header)) return false;
             self.game.crc = cf_crc32(0, self.header, sizeof self.header);
             data += take;
@@ -508,6 +524,7 @@ struct Transfer {
 
     bool finish()
     {
+        if (toCartridge()) cf_sha256_final(&hash, game.sha);
         return ramHeld && written == game.size && CfRc_RamEnd(game.size) == 0;
     }
 };
@@ -599,7 +616,7 @@ struct Receiver {
                 conn.response("503 Service Unavailable");
                 return false;
             }
-            if (CfDev_ShareOthersBusy() || CfRc_Playing()) {
+            if (CfDev_AirDropBusy(toCartridge()) || CfRc_Playing()) {
                 receiveError = "GAME STORAGE BUSY";
                 conn.response("503 Service Unavailable");
                 return false;
@@ -831,6 +848,36 @@ struct Receiver {
     }
 };
 
+AirDropSaveResult saveToCartridge(const AirDropGame &game)
+{
+    using Result = AirDropSaveResult;
+    if (!game.fitsCartridge) {
+        saveError = "ROM DOES NOT MATCH DEVDAY MBC5";
+        CfRc_RamRelease();
+        return Result::Failed;
+    }
+    const int64_t deadline = esp_timer_get_time() + 60 * Second;
+    snprintf(cartridgeTitle, sizeof cartridgeTitle, "%s", game.title);
+    state = AirDropConfirmCartridge;
+    while (!stop && state == AirDropConfirmCartridge && esp_timer_get_time() < deadline)
+        vTaskDelay(pdMS_TO_TICKS(50));
+    if (stop || state != AirDropWritingCartridge) {
+        auto pending = AirDropConfirmCartridge;
+        state.compare_exchange_strong(pending, AirDropSaving);
+        saveError = "CARTRIDGE WRITE EXPIRED";
+        CfRc_RamRelease();
+        return Result::Failed;
+    }
+    const char *error = CfDev_AirDropCartWrite(game.size, game.crc, game.sha, game.title,
+                                              [](int percent) { cartridgeProgress = std::min(percent, 99); });
+    if (error) {
+        saveError = error;
+        CfRc_RamRelease();
+        return Result::Failed;
+    }
+    return Result::SavedCartridge;
+}
+
 void worker(void *)
 {
     AirDropGame game;
@@ -845,7 +892,7 @@ void worker(void *)
         vTaskDelay(pdMS_TO_TICKS(50));
     unsigned major = 0, minor = 0;
     if (!radioNeedsCleanup && !stop && !CWL_NetHeld() && !CWL_CartHeld() && !NW_RecvHeld() &&
-        !CfDev_ShareOthersBusy() && !CfRc_Playing() &&
+        !CfDev_AirDropBusy(target == AirDropCartridge) && !CfRc_Playing() &&
         CfDev_FpgaVersion(&major, &minor) && major == 18 && minor >= CF_RC_FPGA_MINOR && !CfDev_FpgaRecovery()) {
         CWL_NetHold(true);
         NW_RecvHold(true);
@@ -872,7 +919,7 @@ void worker(void *)
             printf("airdrop: radio start failed: %s\n", esp_err_to_name(error));
         }
         if (!radioNeedsCleanup) {
-            if (game.size) saveResult = AirDropStore(game, target);
+            if (game.size) saveResult = target == AirDropCartridge ? saveToCartridge(game) : AirDropStore(game, target);
             NW_RecvHold(false);
             CWL_NetHold(false);
         } else if (game.size) {
@@ -888,9 +935,10 @@ void worker(void *)
         using Result = AirDropSaveResult;
         const auto result = saveResult.load();
         const bool complete = result == Result::SavedDevice || result == Result::AlreadyOnDevice ||
-                              result == Result::SavedCard || result == Result::PlayRequested;
+                              result == Result::SavedCard || result == Result::PlayRequested || result == Result::SavedCartridge;
         printf("airdrop: %s\n", NwAirDrop_ResultText());
-        state = complete ? AirDropComplete : AirDropSaveFailed;
+        const bool canceled = stop && target == AirDropCartridge;
+        state = canceled ? AirDropIdle : complete ? AirDropComplete : AirDropSaveFailed;
     } else {
         if (!stop && !receiveError && state == AirDropApproved) receiveError = "UPLOAD DID NOT START";
         if (receiveError && !stop) printf("airdrop: %s\n", receiveError.load());
@@ -935,12 +983,13 @@ int command(int argc, char **argv)
         if (!strcmp(argv[2], "device")) return NwAirDrop_Start(AirDropDevice);
         if (!strcmp(argv[2], "sd")) return NwAirDrop_Start(AirDropSdCard);
         if (!strcmp(argv[2], "play")) return NwAirDrop_Start(AirDropPlayNow);
+        if (!strcmp(argv[2], "cart")) return NwAirDrop_Start(AirDropCartridge);
     }
     if (argc == 2) {
         if (!strcmp(argv[1], "accept")) { NwAirDrop_Approve(); return 0; }
         if (!strcmp(argv[1], "stop")) { NwAirDrop_Cancel(); return 0; }
     }
-    puts("usage: airdrop start [auto|device|sd|play], or airdrop [accept|status|stop]");
+    puts("usage: airdrop start [auto|device|sd|play|cart], or airdrop [accept|status|stop]");
     return 1;
 }
 
@@ -951,6 +1000,7 @@ AirDropDestination NwAirDrop_Destination(void) { return destination; }
 
 int NwAirDrop_Progress(void)
 {
+    if (state == AirDropWritingCartridge) return cartridgeProgress;
     const auto total = expectedBytes.load();
     return total ? int(100 * std::min(receivedBytes.load(), total) / total) : -1;
 }
@@ -967,13 +1017,17 @@ const char *NwAirDrop_ResultText(void)
     case Result::SavedDevice: return "SAVED ON CHROMATIC";
     case Result::AlreadyOnDevice: return "ALREADY ON CHROMATIC";
     case Result::SavedCard: return "SAVED TO SD CARD";
+    case Result::SavedCartridge: return "WRITTEN TO CARTRIDGE";
     case Result::PlayRequested: return "PLAY IN RAM";
     case Result::NoLibrary: return "NO CHROMATIC LIBRARY";
     case Result::LibraryFull: return "CHROMATIC LIBRARY FULL";
     case Result::NoCard: return "NO SD CARD";
     case Result::CardReadOnly: return "SD CARD IS READ ONLY";
     case Result::LibraryFullNoCard: return "LIBRARY FULL / NO CARD";
-    case Result::Failed: return "STORAGE WRITE FAILED";
+    case Result::Failed: {
+        const char *error = saveError;
+        return error ? error : "STORAGE WRITE FAILED";
+    }
     }
     return "";
 }
@@ -983,16 +1037,25 @@ int NwAirDrop_Active(void)
     return activeState(state.load());
 }
 
+int NwAirDrop_CartridgeSupported(void) { return CfDev_AirDropCartSupported(); }
+const char *NwAirDrop_CartridgeTitle(void) { return cartridgeTitle; }
+
 int NwAirDrop_Start(AirDropDestination target)
 {
     auto previous = state.load();
     if (target < AirDropAuto || target >= AirDropDestinationCount || activeState(previous)) return 1;
+    if (target == AirDropCartridge && !NwAirDrop_CartridgeSupported()) {
+        puts("airdrop: DevDay flash profile is not hardware verified");
+        return 1;
+    }
     if (!state.compare_exchange_strong(previous, AirDropStarting)) return 1;
     destination = target;
     saveResult = AirDropSaveResult::None;
     receiveError = nullptr;
+    saveError = nullptr;
     receivedBytes = 0;
     expectedBytes = 0;
+    cartridgeProgress = 0;
     stop = false;
     // The worker decodes ROMs while nested below the TLS and HTTP handlers.
     if (xTaskCreate(worker, "airdrop", 12288, nullptr, 3, nullptr) != pdPASS) {
@@ -1008,10 +1071,16 @@ void NwAirDrop_Approve(void)
     state.compare_exchange_strong(pending, AirDropApproved);
 }
 
+void NwAirDrop_ConfirmCartridge(void)
+{
+    auto pending = AirDropConfirmCartridge;
+    state.compare_exchange_strong(pending, AirDropWritingCartridge);
+}
+
 void NwAirDrop_Cancel(void)
 {
     auto previous = state.load();
-    if (previous == AirDropSaving) return;
+    if (previous == AirDropSaving || previous == AirDropWritingCartridge) return;
     stop = true;
     if (previous == AirDropComplete || previous == AirDropFailed || previous == AirDropSaveFailed)
         state.compare_exchange_strong(previous, AirDropIdle);
@@ -1020,7 +1089,8 @@ void NwAirDrop_Cancel(void)
 void NwAirDrop_MenuClosed(void)
 {
     const auto current = state.load();
-    if (current == AirDropStarting || current == AirDropListening || current == AirDropPending)
+    if (current == AirDropStarting || current == AirDropListening || current == AirDropPending ||
+        current == AirDropConfirmCartridge)
         NwAirDrop_Cancel();
 }
 
@@ -1028,7 +1098,7 @@ extern "C" void NwAirDrop_Register(void)
 {
     esp_console_cmd_t cmd{};
     cmd.command = "airdrop";
-    cmd.help = "Receive a ROM over AirDrop: airdrop start [auto|device|sd|play]";
+    cmd.help = "Receive a ROM over AirDrop: airdrop start [auto|device|sd|play|cart]";
     cmd.func = &command;
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
 }

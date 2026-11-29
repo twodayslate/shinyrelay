@@ -12,6 +12,7 @@
 #ifndef CF_ESP_H
 #define CF_ESP_H
 #define CF_SRC_WIFI_STAGED 3   /* wifispeed1: strm_src of a Wi-Fi install written from the staging area */
+#define CF_SRC_AIRDROP 4      /* validated ROM staged in FPGA PSRAM */
 #include <stdint.h>
 /* 1.1.0: where the staged ROM is (cf_usb.h CF_STAGE_ROM_A / _B), set once at boot; the console's
    `CBU1 info` says it as stg= so the cart page writes there */
@@ -50,6 +51,7 @@ typedef struct {
 
 extern const cf_chip_t cf_chips[];
 extern const int       cf_n_chips;
+const cf_chip_t *cf_chip_devday(void);
 
 /* jobs */
 #define CF_JOB_NONE    0u
@@ -99,7 +101,7 @@ typedef struct {
     char     strm_id[33];
     char     strm_title[17];
     uint8_t  strm_src;               /* 0 the gateway, 1 USB (console), 2 the image staged in the ESP32's flash,
-                                        3 (CF_SRC_WIFI_STAGED) a Wi-Fi install downloaded into the same staging area */
+                                        3 a Wi-Fi install downloaded into the same staging area, 4 AirDrop from PSRAM */
     uint32_t strm_size, strm_crc32;
     uint8_t  strm_sha[32];
     uint8_t  strm_tries;             /* whole-image verify failures so far */

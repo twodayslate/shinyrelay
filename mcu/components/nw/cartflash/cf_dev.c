@@ -22,6 +22,9 @@
 #include "sdkconfig.h"
 #if CONFIG_NW_AIRDROP
 #include "airdrop/receiver.h"
+#include <stdatomic.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #endif
 #ifdef CONFIG_NW_CARTFLASH
 #include <stdio.h>
@@ -2415,8 +2418,45 @@ static int img_blk_crc(void *u, uint32_t off, uint32_t n, uint32_t *crc)
     return 0;
 #endif
 }
+#if CONFIG_NW_AIRDROP
+typedef struct {
+    uint32_t off;
+    uint16_t size;
+    int result;
+} air_cart_range_t;
+
+typedef struct {
+    QueueHandle_t request, reply;
+    uint32_t size;
+    int outstanding;
+    uint8_t block[1024];
+} air_cart_source_t;
+
+static _Atomic(air_cart_source_t *) _AirCart;
+
+static int air_cart_chunk(uint32_t off, uint16_t n, uint8_t *dst)
+{
+    air_cart_source_t *src = atomic_load(&_AirCart);
+    if (!src || !n || n > sizeof src->block || off >= src->size || n > src->size - off) return -1;
+    air_cart_range_t range = { .off = off, .size = n };
+    if (!src->outstanding) {
+        if (xQueueSend(src->request, &range, 0) != pdTRUE) return -1;
+        src->outstanding = 1;
+        return 0;
+    }
+    if (xQueueReceive(src->reply, &range, 0) != pdTRUE) return 0;
+    src->outstanding = 0;
+    if (range.result || range.off != off || range.size != n) return -1;
+    memcpy(dst, src->block, n);
+    return 1;
+}
+#endif
+
 static int chunk_hook(void *u, uint32_t off, uint16_t n, uint8_t *dst)
 {
+#if CONFIG_NW_AIRDROP
+    if (_Cf.j.job == CF_JOB_STREAM && _Cf.j.strm_src == CF_SRC_AIRDROP) return air_cart_chunk(off, n, dst);
+#endif
     if (_Cf.j.job == CF_JOB_STREAM && _Cf.j.strm_src == 2) return stage_read_mm(NULL, 0, off, dst, n) ? -1 : 1;
     if (_Cf.j.job == CF_JOB_STREAM && _Cf.j.strm_src == CF_SRC_WIFI_STAGED) {
         if (img_avail(NULL) < off + n && off < CF_STAGE_ROM_MAX) return 0;     /* cartspeed2: not downloaded yet */
@@ -3266,7 +3306,7 @@ retry:
     return 1;
 }
 /* what keeps the update from starting now (NULL: nothing) */
-static const char *oh_busy_why(void)
+static const char *oh_busy_why(int allow_airdrop_resume)
 {
     if (_Cf.armed) return "a cart job is armed";
     if (_Cf.done_pending) return "a cart job's end is pending";
@@ -3276,7 +3316,9 @@ static const char *oh_busy_why(void)
     if (_Pt) return "a cart patch";
     if (_Usb.job != 0) return "a USB cart job";
     if (cf_install_busy(&_Inst)) return "an install (receive mode or its report)";
-    if (cf_esp_stream_pending(&_Cf, NULL, NULL, NULL)) return "a cart stream";
+    uint8_t source;
+    if (cf_esp_stream_pending(&_Cf, NULL, NULL, &source) &&
+        (!allow_airdrop_resume || source != CF_SRC_AIRDROP)) return "a cart stream";
     if (_OtaPending) return "an update step";
     /* fwshrink1: the RAM cart. A load or a library job (QSPI, PSRAM, the FPGA's flash) always waits for its end. A game that
        only plays does not block the check: the update's hold (ci_hold, as receive mode's) stops it first, its save copied,
@@ -3299,25 +3341,30 @@ static void sd_takeback_tick(void)
     const uint32_t now = now_ms();
     if (!Sd_Lent() || (int32_t)(now - next) < 0) return;
     next = now + 2000u;
-    if (oh_busy_why() || (_OtaP && cf_ota_busy(_OtaP)) || esp_get_free_heap_size() < 12000u) return;
+    if (oh_busy_why(0) || (_OtaP && cf_ota_busy(_OtaP)) || esp_get_free_heap_size() < 12000u) return;
     (void)Sd_TakeBack();
 }
 /* lane share1: a share does not start while any of these runs (an install, receive mode, a cart job, an update, a card job) */
-int CfDev_ShareOthersBusy(void)
+static int other_transfer_busy(int allow_airdrop_resume)
 {
-    const char *why = oh_busy_why();
+    const char *why = oh_busy_why(allow_airdrop_resume);
+    if (!why && _Cf.probe_armed) why = "a cartridge probe";
     if (!why && _OtaP && cf_ota_busy(_OtaP)) why = "an update";
     if (!why && Sd_Busy() != kSdOp_None) why = "a card job";
     if (why) printf("share: not now: %s\n", why);
     return why != NULL;
 }
+int CfDev_ShareOthersBusy(void) { return other_transfer_busy(0); }
+#if CONFIG_NW_AIRDROP
+int CfDev_AirDropBusy(int cartridge) { return other_transfer_busy(cartridge); }
+#endif
 static int oh_busy(void *u)
 {
     (void)u;
 #if CONFIG_NW_AIRDROP
     if (NwAirDrop_Active()) return 1;
 #endif
-    const char *why = oh_busy_why();
+    const char *why = oh_busy_why(0);
     if (why) printf("cf: update: not now: %s\n", why);
     return why != NULL;
 }
@@ -3494,7 +3541,7 @@ static void fwd_save(void *u, const cf_fwd_rec_t *r)
 static int fwd_busy(void *u)
 {
     (void)u;
-    return oh_busy_why() != NULL || (_OtaP && cf_ota_busy(_OtaP)) || CwlOnline_DeviceCallBusy() || CwlOnline_TlsHold() || _FjBusy || (_Od && _Od->st == 0);
+    return oh_busy_why(0) != NULL || (_OtaP && cf_ota_busy(_OtaP)) || CwlOnline_DeviceCallBusy() || CwlOnline_TlsHold() || _FjBusy || (_Od && _Od->st == 0);
 }
 static void fwd_queue(const cf_fwd_rec_t *r) { if (_Fwd) cf_fwdone_queue(_Fwd, r); }
 static void oh_log(void *u, const char *m);
@@ -3908,6 +3955,9 @@ static volatile uint32_t _CartCmdMs;    /* the last `cart usb` command (0: none 
    (status / stage take no hold). Outside: false, the system sleeps as before. pwrmgr.c. */
 bool CfDev_KeepAwake(void)
 {
+#if CONFIG_NW_AIRDROP
+    if (NwAirDrop_Active()) return true;
+#endif
     if (_CartHeld || _Cf.armed || _Cf.done_pending || _Usb.job || _Usb.st_clearing) return true;
     if (CfRc_KeepAwake()) return true;   /* fwshrink1: a RAM cart load / library job / stop (cf_rc_dev.c says why) */
     if (Sd_Busy() == kSdOp_Job || Sd_Busy() == kSdOp_Backup || Sd_Busy() == kSdOp_ToCart) return true;   /* lane ui110dev: a GAMES job (packing, the staging area, the card) */
@@ -4396,6 +4446,61 @@ static int __attribute__((noinline)) cmd_cart_bench(int argc, char **argv)
  * Both wait for the cart jobs on the nw task; the staged copy is erased when they end. */
 static int cart_in_slot(void) { return CfRc_CartIn(); }
 static int jobs_idle(void) { return !_Cf.armed && !_Cf.done_pending && !_StageErasing && !_Net.on && !_Bk && _Inst.st == CI_IDLE && !CfRc_Playing(); }
+
+#if CONFIG_NW_AIRDROP
+int CfDev_AirDropCartSupported(void)
+{
+    const cf_chip_t *chip = cf_chip_devday();
+    return chip && chip->verified && chip->size == CF_RC_ROM_MAX && chip->geometry_from_cfi;
+}
+
+const char *CfDev_AirDropCartWrite(uint32_t size, uint32_t crc, const uint8_t sha[32],
+                                  const char *title, void (*pct)(int))
+{
+    if (!CfDev_AirDropCartSupported()) return "DEVDAY FLASH UNVERIFIED";
+    if (!fpga_can_play() || !wifi_fpga_ok() || !jobs_idle() || _Cf.probe_armed) return "CHROMATIC IS BUSY";
+    if (!CfRc_CartIn()) return "INSERT DEVDAY CARTRIDGE";
+    if (!CfDev_PowerOk()) return "BATTERY TOO LOW";
+
+    cf_job_t job = { .job = CF_JOB_STREAM, .strm_src = CF_SRC_AIRDROP,
+                     .strm_size = size, .strm_crc32 = crc, .strm_have_sha = 1, .xs_off = 1 };
+    air_cart_source_t src = { .size = size };
+    job.strm_chunk = sizeof src.block;
+    memcpy(job.strm_sha, sha, sizeof job.strm_sha);
+    for (int i = 0; i < 16; i++) snprintf(job.strm_id + 2 * i, 3, "%02x", sha[i]);
+    snprintf(job.strm_title, sizeof job.strm_title, "%s", title);
+    if (cf_esp_pending(&_Cf, NULL, NULL) &&
+        (!cf_esp_stream_pending(&_Cf, NULL, NULL, NULL) || _Cf.j.strm_src != CF_SRC_AIRDROP ||
+         _Cf.j.strm_size != size || memcmp(sha, _Cf.j.strm_sha, 32))) return "SEND THE SAME ROM TO RESUME";
+
+    // The writer requests ranges on the network task. PSRAM reads run here so
+    // the network task stays free to service the FPGA's read responses.
+    StaticQueue_t request, reply;
+    uint8_t request_data[sizeof(air_cart_range_t)], reply_data[sizeof(air_cart_range_t)];
+    src.request = xQueueCreateStatic(1, sizeof(air_cart_range_t), request_data, &request);
+    src.reply = xQueueCreateStatic(1, sizeof(air_cart_range_t), reply_data, &reply);
+    if (CfRc_RamReadBegin()) return "CANNOT READ STAGED ROM";
+    if (esp_get_free_heap_size() < CF_JOB_MIN_HEAP) return "NOT ENOUGH FREE MEMORY";
+
+    atomic_store(&_AirCart, &src);
+    const int armed = cf_esp_arm(&_Cf, &job) == 0;
+    if (armed) {
+        while (_Cf.armed || _Cf.done_pending) {
+            air_cart_range_t range;
+            if (xQueueReceive(src.request, &range, pdMS_TO_TICKS(50)) == pdTRUE) {
+                range.result = CfRc_CartIn() ? CfRc_PsramRead(CF_RC_ROM_BASE + range.off, src.block, range.size) : -1;
+                (void)xQueueSend(src.reply, &range, 0);
+            }
+            if (_Cf.st.total_bytes) pct((int)((uint64_t)100 * _Cf.st.done_bytes / _Cf.st.total_bytes));
+        }
+    }
+    atomic_store(&_AirCart, NULL);
+    if (!armed) return "CARTRIDGE WRITE REFUSED";
+    return _Cf.st.result == CF_D_OK ? NULL : _Cf.st.result == CF_D_WRONG_CHIP ? "WRONG CARTRIDGE OR FLASH ID" :
+           "CARTRIDGE WRITE FAILED";
+}
+#endif
+
 static int wait_jobs(void (*pct)(int), int p0, int p1, uint32_t ms)
 {
     const uint32_t t0 = now_ms();
