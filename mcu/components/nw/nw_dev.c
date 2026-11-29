@@ -64,14 +64,6 @@ enum {
     kLinkChunk = 32,             // RXDATA chunk while the link cable is busy (UART shared)
 };
 
-typedef enum { kMsg_Packet, kMsg_Complete, kMsg_CartXs } MsgKind_t;
-
-typedef struct {
-    uint8_t Kind;
-    uint8_t Len;
-    uint8_t Data[255];
-} Msg_t;
-
 // One call in flight at a time (the mailbox enforces it).
 typedef struct {
     uint8_t Id;
@@ -88,7 +80,19 @@ typedef struct {
     uint32_t Total;
     uint16_t Len;
     int8_t Notify;   // X-Gbnet-Notify of the answer, -1 none
+    uint8_t *Body;
 } Result_t;
+
+typedef enum { kMsg_Packet, kMsg_Complete, kMsg_CartXs } MsgKind_t;
+
+typedef struct {
+    uint8_t Kind;
+    uint8_t Len;
+    union {
+        uint8_t Data[255];
+        Result_t Result;
+    };
+} Msg_t;
 
 typedef struct {
     bool Used;
@@ -106,8 +110,6 @@ static QueueHandle_t _Q, _JobQ;
 static TaskHandle_t _Task, _HttpTask;
 static Job_t _Job;                // handed to the HTTP task by value through _JobQ (id only)
 static volatile uint8_t _CancelId = 0xFF;
-static uint8_t _Out[kBodyMax];    // HTTP result body
-static Result_t _Res;
 static Handle_t _Handles[kHandles];
 static uint8_t _NextHandle = 0;
 static bool _Started = false;
@@ -589,19 +591,19 @@ static void CloseClient(void)
     }
 }
 
-// One HTTP exchange. rel: path below the base URL. Returns the NW status; the
-// body (at most kBodyMax bytes) lands in _Out, *len/*total set.
+// The caller owns the response buffer. An idle gateway needs no HTTP body storage.
 static uint8_t HttpUnlocked(const char *method, const char *rel, uint16_t gamever, const uint8_t *body, uint16_t blen,
-                            uint32_t range_off, uint16_t range_max, uint16_t *len, uint32_t *total);
-// One gateway client (_Cli, _Out): the game's window jobs and the cart-install download
+                            uint32_t range_off, uint16_t range_max, uint8_t *out, uint16_t capacity,
+                            uint16_t *len, uint32_t *total);
+// One gateway client (_Cli): the game's window jobs and the cart-install download
 // (lane cartflash1, another task) take turns.
 static SemaphoreHandle_t _HttpMx;
 static uint8_t Http(const char *method, const char *rel, uint16_t gamever, const uint8_t *body, uint16_t blen,
-                    uint32_t range_off, uint16_t range_max, uint16_t *len, uint32_t *total)
+                    uint32_t range_off, uint16_t range_max, uint8_t *out, uint16_t *len, uint32_t *total)
 {
     if (_HttpMx == NULL) _HttpMx = xSemaphoreCreateMutex();
     if (_HttpMx == NULL || xSemaphoreTake(_HttpMx, pdMS_TO_TICKS(30000)) != pdTRUE) { *len = 0; *total = 0; return NW_S_OFFLINE; }
-    const uint8_t st = HttpUnlocked(method, rel, gamever, body, blen, range_off, range_max, len, total);
+    const uint8_t st = HttpUnlocked(method, rel, gamever, body, blen, range_off, range_max, out, kBodyMax, len, total);
     xSemaphoreGive(_HttpMx);
     return st;
 }
@@ -618,7 +620,8 @@ bool NW_DropClient(uint32_t wait_ms)
 }
 
 static uint8_t HttpUnlocked(const char *method, const char *rel, uint16_t gamever, const uint8_t *body, uint16_t blen,
-                            uint32_t range_off, uint16_t range_max, uint16_t *len, uint32_t *total)
+                            uint32_t range_off, uint16_t range_max, uint8_t *out, uint16_t capacity,
+                            uint16_t *len, uint32_t *total)
 {
     *len = 0;
     *total = 0;
@@ -628,6 +631,7 @@ static uint8_t HttpUnlocked(const char *method, const char *rel, uint16_t gameve
     if (!_GatewayOk) { snprintf(_LastWhy, sizeof(_LastWhy), "gateway URL not https"); return NW_S_OFFLINE; }   // the Authorization header is the device token
     if (CwlOnline_TlsHold()) { snprintf(_LastWhy, sizeof(_LastWhy), "held: cart-flash job"); return NW_S_OFFLINE; }
     if (_RecvHeld) { snprintf(_LastWhy, sizeof(_LastWhy), "held: receiving a game"); return NW_S_OFFLINE; }
+    if (!out) { snprintf(_LastWhy, sizeof(_LastWhy), "no memory for response"); return NW_S_SERVER_ERROR; }
     static char url[400];
     snprintf(url, sizeof(url), "%s/%s", base, rel);
     if (_Cli && strcmp(_CliBase, base) != 0) CloseClient();
@@ -714,8 +718,8 @@ static uint8_t HttpUnlocked(const char *method, const char *rel, uint16_t gameve
     const uint8_t st = MapHttp(code);
     uint16_t n = 0;
     for (;;) {
-        if (n >= kBodyMax) break;
-        const int r = esp_http_client_read(c, (char *)_Out + n, kBodyMax - n);
+        if (n >= capacity) break;
+        const int r = esp_http_client_read(c, (char *)out + n, capacity - n);
         if (r <= 0) break;
         n = (uint16_t)(n + r);
     }
@@ -754,25 +758,25 @@ static void RunJob(const Job_t *j, Result_t *r)
     case NW_OP_GET:
     case NW_OP_POST:
         snprintf(rel, sizeof(rel), "games/%s/content/%s", gid, j->Path);
-        r->Status = Http(j->Op == NW_OP_GET ? "GET" : "POST", rel, j->GameVer, j->Body, j->BodyLen, 0, 0, &len, &total);
+        r->Status = Http(j->Op == NW_OP_GET ? "GET" : "POST", rel, j->GameVer, j->Body, j->BodyLen, 0, 0, r->Body, &len, &total);
         if (r->Status == NW_S_OK && total > len && j->Op == NW_OP_GET) r->Handle = NewHandle(j->GameId, rel, total);
         break;
     case NW_OP_SERVICE:
         snprintf(rel, sizeof(rel), "games/%s/service/%u", gid, j->Body[0]);
-        r->Status = Http("POST", rel, j->GameVer, j->Body + 1, (uint16_t)(j->BodyLen - 1), 0, 0, &len, &total);
+        r->Status = Http("POST", rel, j->GameVer, j->Body + 1, (uint16_t)(j->BodyLen - 1), 0, 0, r->Body, &len, &total);
         break;
     case NW_OP_UPDATE_CHECK:
         snprintf(rel, sizeof(rel), "games/%s/update?version=%u", gid, (unsigned)j->GameVer);
-        r->Status = Http("GET", rel, j->GameVer, NULL, 0, 0, 0, &len, &total);
+        r->Status = Http("GET", rel, j->GameVer, NULL, 0, 0, 0, r->Body, &len, &total);
         // [available u8, new_version u16, size u32] + handle for BLOB_READ of the new image
         if (r->Status == NW_S_OK && len >= 7) {
-            if (_Out[0]) {
+            if (r->Body[0]) {
                 char img[300];
                 snprintf(img, sizeof(img), "games/%s/update/rom", gid);
-                const uint32_t sz = (uint32_t)_Out[3] | (uint32_t)_Out[4] << 8 | (uint32_t)_Out[5] << 16 | (uint32_t)_Out[6] << 24;
-                _Out[7] = NewHandle(j->GameId, img, sz);
+                const uint32_t sz = (uint32_t)r->Body[3] | (uint32_t)r->Body[4] << 8 | (uint32_t)r->Body[5] << 16 | (uint32_t)r->Body[6] << 24;
+                r->Body[7] = NewHandle(j->GameId, img, sz);
             } else {
-                _Out[7] = 0;
+                r->Body[7] = 0;
             }
             len = 8;
             total = 8;
@@ -780,16 +784,16 @@ static void RunJob(const Job_t *j, Result_t *r)
         break;
     case NW_OP_POLL:
         snprintf(rel, sizeof(rel), "games/%s/poll", gid);
-        r->Status = Http("GET", rel, j->GameVer, NULL, 0, 0, 0, &len, &total);
+        r->Status = Http("GET", rel, j->GameVer, NULL, 0, 0, 0, r->Body, &len, &total);
         break;
     case NW_OP_LB_SUBMIT:
         snprintf(rel, sizeof(rel), "games/%s/lb/%u", gid, j->Body[0]);
-        r->Status = Http("POST", rel, j->GameVer, j->Body + 1, 12, 0, 0, &len, &total);
+        r->Status = Http("POST", rel, j->GameVer, j->Body + 1, 12, 0, 0, r->Body, &len, &total);
         break;
     case NW_OP_LB_TOP:
         snprintf(rel, sizeof(rel), "games/%s/lb/%u?start=%u&count=%u", gid, j->Body[0],
                  (unsigned)(j->Body[1] | (j->Body[2] << 8)), j->Body[3]);
-        r->Status = Http("GET", rel, j->GameVer, NULL, 0, 0, 0, &len, &total);
+        r->Status = Http("GET", rel, j->GameVer, NULL, 0, 0, 0, r->Body, &len, &total);
         break;
     case NW_OP_BLOB_READ: {
         const uint8_t h = j->Body[0];
@@ -801,7 +805,7 @@ static void RunJob(const Job_t *j, Result_t *r)
             break;
         }
         if (off >= _Handles[h - 1].Total) { r->Status = NW_S_OK; r->Handle = h; total = _Handles[h - 1].Total; break; }
-        r->Status = Http("GET", _Handles[h - 1].Path, j->GameVer, NULL, 0, off, max, &len, &total);
+        r->Status = Http("GET", _Handles[h - 1].Path, j->GameVer, NULL, 0, off, max, r->Body, &len, &total);
         if (len > max) len = max;
         r->Handle = h;
         break;
@@ -837,13 +841,11 @@ static void HttpTask(void *arg)
             continue;
         }
         if (id != _Job.Id || _CancelId == id) continue;   // superseded / cancelled before it started
-        Result_t r = {.Id = id};
-        RunJob(&_Job, &r);
-        r.Notify = _HdrNotify;
-        _Res = r;
-        Msg_t m = {.Kind = kMsg_Complete, .Len = 1};
-        m.Data[0] = id;
-        (void)xQueueSend(_Q, &m, portMAX_DELAY);
+        Msg_t m = {.Kind = kMsg_Complete, .Result = {.Id = id, .Body = _RecvHeld ? NULL : malloc(kBodyMax)}};
+        RunJob(&_Job, &m.Result);
+        m.Result.Notify = _HdrNotify;
+        // The network task owns the response after the message is queued.
+        if (xQueueSend(_Q, &m, portMAX_DELAY) != pdTRUE) free(m.Result.Body);
     }
 }
 
@@ -942,14 +944,16 @@ static void NwTask(void *arg)
             CfDev_XsStatus(m.Data, m.Len);
 #endif
         } else if (Got && m.Kind == kMsg_Complete) {
-            if (m.Data[0] == _Res.Id) {
+            const Result_t *r = &m.Result;
+            if (_E.state == NW_ESP_CALLING && r->Id == _E.id) {
                 // NOTIFY follows the gateway's X-Gbnet-Notify on every answer (before the
                 // answer itself, so a POLL that emptied the queue clears it in the same CONFIG)
-                if (_Res.Notify >= 0) nw_esp_set_notify(&_E, _Res.Notify);
-                nw_esp_complete(&_E, _Res.Id, _Res.Status, _Res.Handle, _Res.Total, _Out, _Res.Len);
+                if (r->Notify >= 0) nw_esp_set_notify(&_E, r->Notify);
+                nw_esp_complete(&_E, r->Id, r->Status, r->Handle, r->Total, r->Body, r->Len);
                 Note(_E.resp, _E.resp_len, _LastResp, &_LastRespLen);
                 CWL_NetworkUse(_E.fpga_unlocked != 0, true);
             }
+            free(r->Body);
         }
         if (!_HaveWindow) {
             WasWindow = false;
@@ -1173,10 +1177,12 @@ static int CmdNw(int argc, char **argv)
             printf("nw http: waiting for Wi-Fi...\n");
             for (int i = 0; i < 150 && !CWL_IsOnline(); i++) vTaskDelay(pdMS_TO_TICKS(100));
         }
-        const uint8_t st = Http(b ? "POST" : "GET", argv[2], 1, (const uint8_t *)b, b ? (uint16_t)strlen(b) : 0, 0, 0, &len, &total);
+        uint8_t *out = _RecvHeld ? NULL : malloc(kBodyMax);
+        const uint8_t st = Http(b ? "POST" : "GET", argv[2], 1, (const uint8_t *)b, b ? (uint16_t)strlen(b) : 0, 0, 0, out, &len, &total);
         printf("nw http: status %u http %d len %u total %lu ms %lu body: ", st, _LastHttpStatus, len,
                (unsigned long)total, (unsigned long)_LastHttpMs);
-        for (unsigned i = 0; i < len && i < 64; i++) putchar(_Out[i] >= 0x20 && _Out[i] < 0x7F ? _Out[i] : '.');
+        for (unsigned i = 0; i < len && i < 64; i++) putchar(out[i] >= 0x20 && out[i] < 0x7F ? out[i] : '.');
+        free(out);
         printf("\n");
         if (_LastWhy[0]) printf("nw http: %s (gateway %s)\n", _LastWhy, GatewayBase());
         if (!was_wanted) CWL_SetNetworkWanted(false);
@@ -1307,7 +1313,7 @@ void NW_RecvHold(bool On)
     NW_CfCloseGateway();            // the game traffic's idle connection gives its memory back
 }   // SYSTEM > DOWNLOAD (wifirecv1), from the nw task
 
-// The cart install's copy of one ranged answer (the shared _Out is the next job's).
+// The cart install keeps one ranged answer while the next gateway job runs.
 enum { kCfOut = 2048 };
 static uint8_t *_CfOut;   // bench only (`cart fetch`): on the heap at its first use, not in every unit's static RAM
 int NW_CfRange(const char *rel, uint32_t off, uint16_t max, const uint8_t **data, uint16_t *len, uint32_t *total)
@@ -1324,9 +1330,7 @@ int NW_CfRange(const char *rel, uint32_t off, uint16_t max, const uint8_t **data
     if (max > kCfOut) max = kCfOut;
     if (_HttpMx == NULL) _HttpMx = xSemaphoreCreateMutex();
     if (_HttpMx == NULL || xSemaphoreTake(_HttpMx, pdMS_TO_TICKS(30000)) != pdTRUE) return 1;
-    const uint8_t st = HttpUnlocked("GET", rel, 1, NULL, 0, off, max, len, total);
-    if (*len > kCfOut) *len = kCfOut;
-    memcpy(_CfOut, _Out, *len);
+    const uint8_t st = HttpUnlocked("GET", rel, 1, NULL, 0, off, max, _CfOut, kCfOut, len, total);
     xSemaphoreGive(_HttpMx);
     *data = _CfOut;
     if (st == NW_S_OK) return (*len > 0 && *len <= max) ? 0 : 1;   // a server that ignores Range sends more: not usable

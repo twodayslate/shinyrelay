@@ -53,6 +53,8 @@ constexpr size_t IdentityCapacity = 320;
 constexpr int64_t Second = 1000000;
 constexpr size_t PendingConnections = 4;
 constexpr int64_t HandshakeTimeout = 12 * Second;
+constexpr int64_t UploadIdleTimeout = 45 * Second;
+constexpr int64_t UploadTimeout = 20 * 60 * Second;
 constexpr int64_t HandshakeIdle = 1200 * 1000;
 std::atomic<AirDropState> state{AirDropIdle};
 std::atomic<AirDropDestination> destination{AirDropAuto};
@@ -153,6 +155,7 @@ struct Connection {
     mbedtls_net_context net;
     mbedtls_ssl_context ssl;
     int64_t deadline;
+    int64_t uploadEnd = 0;
     int64_t handshakeWork = 0;
     int readError = 0;
     uint8_t buffer[1024];
@@ -171,6 +174,13 @@ struct Connection {
     }
 
     bool active() const { return !stop && esp_timer_get_time() < deadline; }
+
+    void beginUpload()
+    {
+        const int64_t now = esp_timer_get_time();
+        uploadEnd = now + UploadTimeout;
+        deadline = now + UploadIdleTimeout;
+    }
 
     int flushHandshake()
     {
@@ -253,6 +263,7 @@ struct Connection {
             }
             pending = count;
             offset = 0;
+            if (uploadEnd) deadline = std::min(uploadEnd, esp_timer_get_time() + UploadIdleTimeout);
         }
         const size_t take = std::min(size, pending - offset);
         memcpy(dst, buffer + offset, take);
@@ -579,7 +590,7 @@ struct Receiver {
                 return false;
             }
             permissionUntil = 0;
-            conn.deadline = std::min(until + 90 * Second, esp_timer_get_time() + 90 * Second);
+            conn.beginUpload();
             state = AirDropReceiving;
             puts("airdrop: receiving upload");
             Transfer transfer{body, {}};
@@ -592,12 +603,21 @@ struct Receiver {
                 game = transfer.game;
                 transfer.ramHeld = false;
             } else {
+                if (stop) return false;
                 const bool noMemory = result == AirDropArchiveResult::NoMemory ||
                                       conn.readError == MBEDTLS_ERR_SSL_ALLOC_FAILED;
+                const bool timedOut = !conn.active();
                 if (noMemory) conn.response("503 Service Unavailable");
                 else conn.response("422 Unprocessable Content");
-                printf("airdrop: upload failed (%d)\n", int(result));
-                receiveError = noMemory ? "RECEIVER OUT OF MEMORY" : "COULD NOT RECEIVE ROM";
+                printf("airdrop: upload failed (%d), %lu archive bytes, %lu/%lu ROM bytes\n", int(result),
+                       static_cast<unsigned long>(transfer.body.consumed),
+                       static_cast<unsigned long>(transfer.written), static_cast<unsigned long>(transfer.game.size));
+                if (noMemory) printf("airdrop: free heap %zu, largest block %zu during upload\n",
+                                     heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                                     heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+                if (noMemory) receiveError = "RECEIVER OUT OF MEMORY";
+                else if (timedOut) receiveError = "ROM UPLOAD TIMED OUT";
+                else receiveError = "COULD NOT RECEIVE ROM";
             }
         } else {
             conn.response("404 Not Found");
@@ -804,6 +824,7 @@ void worker(void *)
                 Receiver receiver(game);
                 receiver.run();
             }
+            printf("airdrop: receiver stack margin %u bytes\n", unsigned(uxTaskGetStackHighWaterMark(nullptr)));
             if (awdl_end() == ESP_OK) radioNeedsCleanup = false;
         } else {
             printf("airdrop: radio start failed: %s\n", esp_err_to_name(error));

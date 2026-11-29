@@ -36,7 +36,7 @@ struct Cpio {
     const AirDropArchiveIO &io;
     uint32_t maxRom;
     enum class Stage { Header, Name, Data, Done } stage = Stage::Header;
-    uint8_t field[256];
+    uint8_t field[256]{};
     size_t used = 0;
     size_t need = 76;
     uint32_t total = 0;
@@ -114,22 +114,23 @@ struct Cpio {
 struct Decoder {
     const AirDropArchiveIO &io;
     Cpio cpio;
-    cf_infl_t *inflate = nullptr;
+    // Keep the DEFLATE state on the receiver task's stack. A full TLS record
+    // can occupy the largest heap block while this state is in use.
+    cf_infl_t inflate;
     cf_infl_history_t *history = nullptr;
     uint32_t a = 1;
     uint32_t b = 0;
 
+    Decoder(const AirDropArchiveIO &io, uint32_t maxRom) : io(io), cpio{io, maxRom} {}
+
     ~Decoder()
     {
-        free(inflate);
         free(history);
     }
 
     bool reserveWindow()
     {
-        if (inflate) return true;
-        inflate = static_cast<cf_infl_t *>(malloc(sizeof *inflate));
-        if (!inflate) return false;
+        if (history) return true;
 #ifdef ESP_PLATFORM
         history = static_cast<cf_infl_history_t *>(heap_caps_malloc(sizeof *history, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
 #else
@@ -187,7 +188,7 @@ struct Decoder {
 AirDropArchiveResult AirDropReadArchive(const AirDropArchiveIO &io, uint32_t maxRom)
 {
     using Result = AirDropArchiveResult;
-    Decoder decoder{io, {io, maxRom}};
+    Decoder decoder{io, maxRom};
     uint8_t buffer[512];
     int count = io.read(io.context, buffer, 1);
     while (count == 1) {
@@ -214,7 +215,7 @@ AirDropArchiveResult AirDropReadArchive(const AirDropArchiveIO &io, uint32_t max
             if (!decoder.reserveWindow()) return Result::NoMemory;
             decoder.a = 1;
             decoder.b = 0;
-            if (cf_inflate_stream(decoder.inflate, Decoder::readDeflate, Decoder::emitDeflate,
+            if (cf_inflate_stream(&decoder.inflate, Decoder::readDeflate, Decoder::emitDeflate,
                                   &decoder, size - 6, decoder.history, RecordSize) ||
                 !decoder.readExact(buffer, 4) || be32(buffer) != ((decoder.b << 16) | decoder.a))
                 return Result::Invalid;
