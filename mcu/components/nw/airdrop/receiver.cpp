@@ -21,7 +21,6 @@
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/net_sockets.h"
 #include "mbedtls/pk.h"
-#include "mbedtls/platform.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/ssl_cache.h"
 #include "mbedtls/x509_crt.h"
@@ -54,8 +53,6 @@ constexpr int64_t Second = 1000000;
 constexpr size_t PendingConnections = 4;
 constexpr int64_t HandshakeTimeout = 12 * Second;
 constexpr int64_t HandshakeIdle = 1200 * 1000;
-constexpr size_t TlsRecordReserve = 13 * 1024;
-constexpr size_t LargeTlsAllocation = 4096;
 std::atomic<AirDropState> state{AirDropIdle};
 std::atomic<AirDropDestination> destination{AirDropAuto};
 std::atomic<AirDropSaveResult> saveResult{AirDropSaveResult::None};
@@ -68,36 +65,6 @@ bool radioNeedsCleanup; // Only accessed by the receive worker.
 bool activeState(AirDropState current)
 {
     return (current >= AirDropStarting && current <= AirDropSaving) || current == AirDropApproved;
-}
-
-// The receiver owns one TLS context at a time. Reserve space for larger
-// records before Wi-Fi fragments the heap.
-thread_local void *tlsRecordMemory;
-thread_local bool tlsRecordInUse;
-
-void *tlsCalloc(size_t count, size_t size)
-{
-    if (tlsRecordMemory && !tlsRecordInUse && size && count <= SIZE_MAX / size) {
-        const size_t bytes = count * size;
-        if (bytes > TlsRecordReserve) {
-            // Return the reserve to the heap so it can join any adjacent free space.
-            heap_caps_free(tlsRecordMemory);
-            tlsRecordMemory = nullptr;
-        } else if (bytes >= LargeTlsAllocation) {
-            tlsRecordInUse = true;
-            return memset(tlsRecordMemory, 0, bytes);
-        }
-    }
-    void *pointer = heap_caps_calloc(count, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!pointer && activeState(state.load()))
-        printf("airdrop: TLS could not allocate %zu bytes\n", count * size);
-    return pointer;
-}
-
-void tlsFree(void *pointer)
-{
-    if (pointer && pointer == tlsRecordMemory) tlsRecordInUse = false;
-    else heap_caps_free(pointer);
 }
 
 int radioEntropy(void *, unsigned char *buffer, size_t size)
@@ -809,19 +776,11 @@ void worker(void *)
         if (error == ESP_OK) {
             (void)CfRc_LibNetClose();
             (void)CfRc_LibSettle(1500);
-            tlsRecordMemory = heap_caps_malloc(TlsRecordReserve, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
             error = awdl_begin();
-            if (error == ESP_ERR_NO_MEM && tlsRecordMemory && !stop) {
-                // Keep discovery available when Wi-Fi needs the reserved space.
-                heap_caps_free(tlsRecordMemory);
-                tlsRecordMemory = nullptr;
-                error = awdl_begin();
-            }
         }
         if (error == ESP_OK) {
             radioNeedsCleanup = true;
-            printf("airdrop: TLS record reserve %zu bytes, free heap %zu bytes\n",
-                   tlsRecordMemory ? TlsRecordReserve : 0,
+            printf("airdrop: free heap %zu bytes after Wi-Fi start\n",
                    heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
             {
                 Receiver receiver(game);
@@ -831,8 +790,6 @@ void worker(void *)
         } else {
             printf("airdrop: radio start failed: %s\n", esp_err_to_name(error));
         }
-        heap_caps_free(tlsRecordMemory);
-        tlsRecordMemory = nullptr;
         if (!radioNeedsCleanup) {
             if (game.size) saveResult = AirDropStore(game, target);
             NW_RecvHold(false);
@@ -986,7 +943,6 @@ void NwAirDrop_MenuClosed(void)
 
 extern "C" void NwAirDrop_Register(void)
 {
-    mbedtls_platform_set_calloc_free(tlsCalloc, tlsFree);
     esp_console_cmd_t cmd{};
     cmd.command = "airdrop";
     cmd.help = "Receive a ROM over AirDrop: airdrop start [auto|device|sd|play]";
