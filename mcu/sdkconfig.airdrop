@@ -4,3 +4,8 @@ CONFIG_LWIP_IPV6=y
 CONFIG_MBEDTLS_TLS_SERVER_AND_CLIENT=y
 # Share the heap with LVGL so its fixed 32 KiB pool does not exhaust DRAM at boot.
 CONFIG_LV_MEM_CUSTOM=y
+# Leave room for mbedTLS while the AWDL driver holds its receive buffers.
+# Four static buffers still cover the configured Wi-Fi block-ack window.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+# Keep incoming TLS record support at 16 KiB. Outgoing records can be split.
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=1024

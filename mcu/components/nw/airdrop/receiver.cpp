@@ -3,10 +3,12 @@
 #include "storage.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <strings.h>
 
 #include "esp_console.h"
@@ -44,7 +46,11 @@ namespace {
 
 constexpr uint16_t AirDropPort = 8770;
 constexpr uint32_t MaxBody = CF_RC_ROM_MAX + 128 * 1024;
+constexpr size_t IdentityCapacity = 320;
 constexpr int64_t Second = 1000000;
+constexpr size_t PendingConnections = 4;
+constexpr int64_t HandshakeTimeout = 12 * Second;
+constexpr int64_t HandshakeIdle = 1200 * 1000;
 std::atomic<AirDropState> state{AirDropIdle};
 std::atomic<AirDropDestination> destination{AirDropAuto};
 std::atomic<AirDropSaveResult> saveResult{AirDropSaveResult::None};
@@ -101,6 +107,10 @@ struct TlsServer {
         if (!error) error = mbedtls_x509write_crt_set_subject_name(&writer, "CN=Chromatic");
         if (!error) error = mbedtls_x509write_crt_set_issuer_name(&writer, "CN=Chromatic");
         if (!error) error = mbedtls_x509write_crt_set_validity(&writer, "20250101000000", "20491231235959");
+        // The mbedTLS v3 writer emits an invalid empty extensions sequence when
+        // no extension is set. Advertise this key for server signatures only.
+        if (!error) error = mbedtls_x509write_crt_set_basic_constraints(&writer, 0, -1);
+        if (!error) error = mbedtls_x509write_crt_set_key_usage(&writer, MBEDTLS_X509_KU_DIGITAL_SIGNATURE);
         if (!error) error = mbedtls_x509write_crt_der(&writer, der, sizeof der, randomBytes, nullptr);
         mbedtls_x509write_crt_free(&writer);
         if (error <= 0) return error ? error : -1;
@@ -140,17 +150,52 @@ struct Connection {
 
     bool active() const { return !stop && esp_timer_get_time() < deadline; }
 
-    bool handshake(TlsServer &server)
+    int flushHandshake()
     {
-        if (mbedtls_ssl_setup(&ssl, &server.config) || mbedtls_net_set_nonblock(&net)) return false;
-        mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send, mbedtls_net_recv, nullptr);
-        int error;
-        do {
-            if (!active()) return false;
-            error = mbedtls_ssl_handshake(&ssl);
-            if (!waitForIo(error)) return false;
-        } while (error == MBEDTLS_ERR_SSL_WANT_READ || error == MBEDTLS_ERR_SSL_WANT_WRITE);
-        return error == 0;
+        while (offset < pending) {
+            const int count = mbedtls_net_send(&net, buffer + offset, pending - offset);
+            if (count <= 0) return count ? count : MBEDTLS_ERR_NET_CONN_RESET;
+            offset += count;
+        }
+        offset = pending = 0;
+        return 0;
+    }
+
+    static int queueHandshake(void *context, const unsigned char *data, size_t size)
+    {
+        auto &conn = *static_cast<Connection *>(context);
+        if (size > sizeof conn.buffer - conn.pending) {
+            const int error = conn.flushHandshake();
+            if (error) return error;
+            if (size > sizeof conn.buffer) return mbedtls_net_send(&conn.net, data, size);
+        }
+        memcpy(conn.buffer + conn.pending, data, size);
+        conn.pending += size;
+        return size;
+    }
+
+    int handshake()
+    {
+        int error = flushHandshake();
+        if (error) return error;
+        const int result = mbedtls_ssl_handshake(&ssl);
+        error = flushHandshake();
+        if (error) return error;
+        if (!result) mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send, mbedtls_net_recv, nullptr);
+        return result;
+    }
+
+    int start(TlsServer &server)
+    {
+        const int error = mbedtls_ssl_setup(&ssl, &server.config);
+        if (error) return error;
+        // Send each handshake flight together. AWDL can take a full channel
+        // cycle to deliver individual TCP segments that miss the same window.
+        mbedtls_ssl_set_bio(&ssl, this, queueHandshake, [](void *context, unsigned char *data, size_t size) {
+            auto &conn = *static_cast<Connection *>(context);
+            return mbedtls_net_recv(&conn.net, data, size);
+        }, nullptr);
+        return handshake();
     }
 
     bool waitForIo(int result)
@@ -218,11 +263,14 @@ struct Connection {
 
     bool response(const char *status, const void *body = nullptr, size_t size = 0)
     {
-        char header[160];
-        const int length = snprintf(header, sizeof header,
+        constexpr size_t HeaderCapacity = 160;
+        char message[HeaderCapacity + IdentityCapacity];
+        const int length = snprintf(message, HeaderCapacity,
             "HTTP/1.1 %s\r\nContent-Type: application/octet-stream\r\n"
             "Content-Length: %u\r\nConnection: close\r\n\r\n", status, unsigned(size));
-        return write(header, length) && (!size || write(body, size));
+        if (length < 0 || size_t(length) >= HeaderCapacity || size > IdentityCapacity) return false;
+        if (size) memcpy(message + length, body, size);
+        return write(message, length + size);
     }
 };
 
@@ -382,7 +430,7 @@ struct Receiver {
 
     explicit Receiver(AirDropGame &game) : game(game) {}
 
-    void identity(Connection &conn, bool discover)
+    bool identity(Connection &conn, bool discover)
     {
         const char capabilities[] = "{\"Version\":1}";
         const AdBplistKV fields[] = {
@@ -390,25 +438,26 @@ struct Receiver {
             {"ReceiverModelName", AD_BP_STR, "M5Stack", 0, 0},
             {"ReceiverMediaCapabilities", AD_BP_DATA, capabilities, sizeof capabilities - 1, 0},
         };
-        uint8_t reply[320];
+        uint8_t reply[IdentityCapacity];
         const size_t size = ad_bplist_dict(reply, sizeof reply, fields, discover ? 3 : 2);
-        if (size) conn.response("200 OK", reply, size);
+        const bool sent = size && conn.response("200 OK", reply, size);
         // Allow the sender's request body to reach its delimiter before TCP closes.
         conn.deadline = std::min(conn.deadline, esp_timer_get_time() + (discover ? 1 : 4) * Second);
+        return sent;
     }
 
-    void handle(int fd, const sockaddr_in6 &peer, int64_t until)
+    void handle(Connection &conn, const sockaddr_in6 &peer, int64_t until)
     {
-        Connection conn(fd, std::min(until, esp_timer_get_time() + 12 * Second));
+        conn.deadline = std::min(until, esp_timer_get_time() + HandshakeTimeout);
         Request req;
-        if (!conn.handshake(server) || !req.parse(conn)) return;
+        if (!req.parse(conn)) return;
         if (req.expect) {
             constexpr char Continue[] = "HTTP/1.1 100 Continue\r\n\r\n";
             if (!conn.write(Continue, sizeof Continue - 1)) return;
         }
         Body body{conn, req.chunked, req.length};
         if (!strcmp(req.route, "/Discover")) {
-            identity(conn, true);
+            if (identity(conn, true)) puts("airdrop: discovery reply sent");
         } else if (!strcmp(req.route, "/Ask")) {
             if (esp_timer_get_time() < permissionUntil) {
                 conn.response("409 Conflict");
@@ -462,6 +511,116 @@ struct Receiver {
         while (body.read(discard, sizeof discard) > 0) {}
     }
 
+    struct Pending {
+        int fd = -1;
+        int64_t accepted = 0;
+        sockaddr_in6 peer{};
+        bool hello = false;
+
+        void closeSocket()
+        {
+            if (fd >= 0) close(fd);
+            fd = -1;
+        }
+    };
+
+    void listenForSenders(int listener, int64_t end)
+    {
+        std::array<Pending, PendingConnections> pending{};
+        std::optional<Connection> connection;
+        sockaddr_in6 peer{};
+        int64_t accepted = 0;
+        int64_t lastRead = 0;
+        int64_t handshakeStart = 0;
+        int result = MBEDTLS_ERR_SSL_WANT_READ;
+        while (!stop && !game.size && !transferFailed && esp_timer_get_time() < end) {
+            fd_set readable, writable;
+            FD_ZERO(&readable);
+            FD_ZERO(&writable);
+            FD_SET(listener, &readable);
+            int lastFd = listener;
+            const int64_t beforePoll = esp_timer_get_time();
+            for (auto &entry : pending) {
+                if (entry.fd < 0) continue;
+                if (beforePoll - entry.accepted >= HandshakeTimeout) {
+                    entry.closeSocket();
+                    continue;
+                }
+                if (!entry.hello) {
+                    FD_SET(entry.fd, &readable);
+                    lastFd = std::max(lastFd, entry.fd);
+                }
+            }
+            if (connection && !connection->active()) connection.reset();
+            if (connection) {
+                FD_SET(connection->fd, result == MBEDTLS_ERR_SSL_WANT_WRITE ? &writable : &readable);
+                lastFd = std::max(lastFd, connection->fd);
+            }
+            timeval timeout{0, 100000};
+            if (select(lastFd + 1, &readable, &writable, nullptr, &timeout) < 0) continue;
+            const int64_t now = esp_timer_get_time();
+            // Finder races TCP connections before choosing where to send its ClientHello.
+            // Keep idle sockets out of mbedTLS so one stalled connection cannot block discovery.
+            Pending *candidate = nullptr;
+            for (auto &entry : pending) {
+                if (entry.fd < 0) continue;
+                if (!entry.hello && FD_ISSET(entry.fd, &readable)) {
+                    uint8_t recordType;
+                    const int count = recv(entry.fd, &recordType, sizeof recordType, MSG_PEEK);
+                    entry.hello = count == 1 && recordType == MBEDTLS_SSL_MSG_HANDSHAKE;
+                    if (!entry.hello && (count >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))) {
+                        entry.closeSocket();
+                        continue;
+                    }
+                }
+                if (entry.hello && (!candidate || entry.accepted > candidate->accepted)) candidate = &entry;
+            }
+            if (connection && FD_ISSET(connection->fd, &readable)) lastRead = now;
+            if (candidate && (!connection || (candidate->accepted > accepted && now - lastRead >= HandshakeIdle))) {
+                connection.emplace(candidate->fd, std::min(end, now + HandshakeTimeout));
+                candidate->fd = -1;
+                peer = candidate->peer;
+                accepted = candidate->accepted;
+                lastRead = handshakeStart = now;
+                result = connection->start(server);
+            } else if (connection && (FD_ISSET(connection->fd, &readable) || FD_ISSET(connection->fd, &writable))) {
+                result = connection->handshake();
+            }
+            if (connection && result == 0) {
+                for (auto &entry : pending) entry.closeSocket();
+                printf("airdrop: TLS ready in %lu ms\n",
+                       static_cast<unsigned long>((esp_timer_get_time() - handshakeStart) / 1000));
+                handle(*connection, peer, end);
+                connection.reset();
+            } else if (connection && result != MBEDTLS_ERR_SSL_WANT_READ && result != MBEDTLS_ERR_SSL_WANT_WRITE) {
+                printf("airdrop: TLS handshake failed (%d)\n", result);
+                connection.reset();
+            }
+            if (!FD_ISSET(listener, &readable)) continue;
+            for (size_t i = 0; i < pending.size(); ++i) {
+                Pending incoming;
+                socklen_t size = sizeof incoming.peer;
+                incoming.fd = accept(listener, reinterpret_cast<sockaddr *>(&incoming.peer), &size);
+                if (incoming.fd < 0) break;
+                mbedtls_net_context net{incoming.fd};
+                if (mbedtls_net_set_nonblock(&net)) {
+                    incoming.closeSocket();
+                    continue;
+                }
+                const int one = 1;
+                setsockopt(incoming.fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+                incoming.accepted = esp_timer_get_time();
+                auto slot = std::min_element(pending.begin(), pending.end(), [](const Pending &a, const Pending &b) {
+                    if ((a.fd < 0) != (b.fd < 0)) return a.fd < 0;
+                    return a.accepted < b.accepted;
+                });
+                slot->closeSocket();
+                *slot = incoming;
+            }
+        }
+        for (auto &entry : pending) entry.closeSocket();
+    }
+
     bool run()
     {
         const int tlsError = server.init();
@@ -478,9 +637,11 @@ struct Receiver {
         addr.sin6_scope_id = awdl_netif_index();
         int listener = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
         if (listener < 0) return false;
+        mbedtls_net_context net{listener};
         const int one = 1;
         setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-        if (bind(listener, reinterpret_cast<sockaddr *>(&addr), sizeof addr) || listen(listener, 2)) {
+        if (bind(listener, reinterpret_cast<sockaddr *>(&addr), sizeof addr) ||
+            listen(listener, PendingConnections) || mbedtls_net_set_nonblock(&net)) {
             printf("airdrop: cannot listen on AWDL (%d)\n", errno);
             close(listener);
             return false;
@@ -488,17 +649,7 @@ struct Receiver {
         AirDropStartDiscovery(id);
         state = AirDropListening;
         const int64_t end = esp_timer_get_time() + 120 * Second;
-        while (!stop && !game.size && !transferFailed && esp_timer_get_time() < end) {
-            fd_set readable;
-            FD_ZERO(&readable);
-            FD_SET(listener, &readable);
-            timeval timeout{0, 200000};
-            if (select(listener + 1, &readable, nullptr, nullptr, &timeout) <= 0) continue;
-            sockaddr_in6 peer;
-            socklen_t size = sizeof peer;
-            int fd = accept(listener, reinterpret_cast<sockaddr *>(&peer), &size);
-            if (fd >= 0) handle(fd, peer, end);
-        }
+        listenForSenders(listener, end);
         close(listener);
         return game.size != 0;
     }
@@ -562,8 +713,31 @@ void worker(void *)
 int command(int argc, char **argv)
 {
     if (argc == 1 || (argc == 2 && !strcmp(argv[1], "status"))) {
-        printf("airdrop: state %d, largest heap block %zu\n", int(state.load()),
+        const auto current = state.load();
+        printf("airdrop: state %d, largest heap block %zu\n", int(current),
                heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        if (current == AirDropListening || current == AirDropPending || current == AirDropReceiving) {
+            struct AwdlStatus link;
+            awdl_status_read(&link);
+            AwdlIdentity identity;
+            awdl_identity(&identity);
+            printf("airdrop: AWDL %s, peers %ld, synchronized %d, channel windows 0x%04x, "
+                   "frames %lu, frame errors %lu, DNS replies %lu, DNS errors %lu\n",
+                   identity.instance, long(link.peers), int(link.locked), unsigned(link.ch6_mask),
+                   static_cast<unsigned long>(link.mif_sent), static_cast<unsigned long>(link.tx_errors),
+                   static_cast<unsigned long>(awdl_tx_now_count()),
+                   static_cast<unsigned long>(awdl_tx_now_errors()));
+            struct AwdlDiag packets;
+            awdl_diag_read(&packets, false);
+            printf("airdrop: AWDL unicast RX %lu, neighbor requests %lu, netif RX %lu, "
+                   "netif TX %lu, unicast TX errors %lu, TX queue drops %lu\n",
+                   static_cast<unsigned long>(packets.to_us),
+                   static_cast<unsigned long>(packets.ns_to_us),
+                   static_cast<unsigned long>(packets.netif_rx),
+                   static_cast<unsigned long>(packets.netif_tx_sent),
+                   static_cast<unsigned long>(packets.netif_tx_err_ucast),
+                   static_cast<unsigned long>(packets.netif_txq_drop));
+        }
         if (*NwAirDrop_ResultText()) puts(NwAirDrop_ResultText());
         return 0;
     }

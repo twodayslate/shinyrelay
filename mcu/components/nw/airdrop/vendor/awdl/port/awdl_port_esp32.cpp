@@ -49,7 +49,7 @@
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/queue.h"
+#include "freertos/ringbuf.h"
 #include "lwip/sockets.h"
 
 #include "awdl_port_esp32.h"
@@ -125,8 +125,6 @@ static bool     awdl_win_phase(const struct AwdlWinState *w, int64_t *out);
 static volatile bool  g_in_tap = false;
 static std::atomic<awdl_rx_tap_fn> g_rx_tap{nullptr};
 static void          *g_rx_tap_ctx = nullptr;
-static int  build_awdl_data(uint8_t *out, const uint8_t *dst_mac, uint16_t ethertype,
-                            const uint8_t *ip, int iplen, uint16_t seq);
 static void build_awdl_data_at(uint8_t *buf, const uint8_t *dst_mac, uint16_t ethertype,
                                int iplen, uint16_t seq);
 
@@ -350,7 +348,6 @@ static portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;   // core-1-only (proc
 
 // Our AirDrop identity for the mDNS advertisement (Step 3).
 static char    g_instance[16] = {0};   // 12-hex service-instance / host label
-static char    g_pair_sid[48] = {0};   // UUID-shaped session id for the pairing TXT
 static uint8_t g_ll[16] = {0};         // our fe80:: link-local (EUI-64 of AWDL mac)
 // Custom lwIP-over-AWDL netif (defined further down); declared here so handle_data
 // can feed received IPv6 frames up into it.
@@ -1655,14 +1652,13 @@ static_assert(AWDL_NETIF_MTU + AWDL_TX_HEADROOM <= 1500,
               "AWDL_NETIF_MTU too large: frames would exceed esp_wifi_80211_tx's 1500-byte limit");
 static_assert(AWDL_NETIF_MTU >= 1280, "IPv6 requires a link MTU of at least 1280");
 
-/* The frame buffer is DERIVED from the link MTU, not a round number chosen once.
- * awdl_netif_transmit() refuses anything larger than AWDL_NETIF_MTU, and build_awdl_data
- * adds exactly AWDL_TX_HEADROOM on top, so this is the largest frame that can ever be
- * built -- and the static_assert above proves it stays inside the driver's 1500-byte
- * limit. Sixteen of these is the queue; at 1600 bytes a slot it was 25,632 B of internal
- * DRAM, most of it unreachable. */
-struct NetifTxFrame { uint16_t len; uint8_t buf[AWDL_NETIF_MTU + AWDL_TX_HEADROOM]; };
-static QueueHandle_t g_netif_txq = nullptr;
+/* TCP acknowledgments and TLS handshake fragments often share one transmit window.
+ * Queue actual frame lengths so those packets do not each occupy a full-MTU slot.
+ * The no-split ring keeps frames contiguous for the driver. */
+static constexpr size_t NetifTxQueueBytes = 4096;
+static_assert(AWDL_NETIF_MTU + AWDL_TX_HEADROOM + 8 <= NetifTxQueueBytes / 2,
+              "The no-split transmit ring must hold a full AWDL frame");
+static RingbufHandle_t g_netif_txq = nullptr;
 
 /* ESP-IDF 5.3 has no public raw TX-completion callback. Keep the
  * same scheduled transmit path and let TCP retransmit missed segments. */
@@ -1670,8 +1666,7 @@ static QueueHandle_t g_netif_txq = nullptr;
 // Wrap a raw IPv6 packet (lwIP Ethernet payload) in an AWDL data frame:
 // 802.11 data(24) + LLC/SNAP(8) + awdl_data hdr(8, seq++) + IPv6. addr1 = the
 // Ethernet dst lwIP chose (peer unicast or a 33:33 multicast).
-/* Write the 40-byte link header into the front of a buffer whose IPv6 payload already
- * sits at buf + AWDL_TX_HEADROOM. Same bytes build_awdl_data() emits, no copy. */
+/* Write the 40-byte link header without copying the IPv6 payload. */
 static void build_awdl_data_at(uint8_t *buf, const uint8_t *dst_mac, uint16_t ethertype,
                                int iplen, uint16_t seq) {
   (void)iplen;
@@ -1693,16 +1688,6 @@ static void build_awdl_data_at(uint8_t *buf, const uint8_t *dst_mac, uint16_t et
      the constant in awdl_port_esp32.h and the bytes written here move together. */
 }
 
-/* One header builder, not two. This used to write the same forty bytes a second time,
-   by hand, beside build_awdl_data_at() -- so a change to the AWDL data header had to be
-   made in two places and would go unnoticed in one. */
-static int build_awdl_data(uint8_t *out, const uint8_t *dst_mac, uint16_t ethertype,
-                           const uint8_t *ip, int iplen, uint16_t seq) {
-  build_awdl_data_at(out, dst_mac, ethertype, iplen, seq);
-  memcpy(out + AWDL_TX_HEADROOM, ip, (size_t)iplen);
-  return AWDL_TX_HEADROOM + iplen;
-}
-
 static esp_err_t awdl_netif_transmit(void *h, void *buffer, size_t len) {
   (void)h;
   g_diag.netif_tx++;
@@ -1716,19 +1701,21 @@ static esp_err_t awdl_netif_transmit(void *h, void *buffer, size_t len) {
      future path would otherwise hand the driver a frame it silently drops. Counted, because
      the queue above promises never to drop one silently. */
   if (iplen <= 0) return ESP_OK;
-  /* The same constant NetifTxFrame is sized from, so the buffer provably cannot overflow.
-     lwIP will not hand down more than the link MTU it was given, so this counts something
-     that should never happen rather than something expected -- and ovsz= in the STAT line
-     is where it would show up. */
   if (iplen > AWDL_NETIF_MTU) { g_diag.netif_tx_oversize++; return ESP_OK; }
-  static NetifTxFrame tf;                                 // tcpip thread is single -> safe
-  const uint16_t seq = g_awdl_data_seq++;
-  tf.len = build_awdl_data(tf.buf, e, ethertype, e + 14, iplen, seq);
-  const bool queued = xQueueSend(g_netif_txq, &tf, 0) == pdTRUE;
-  if (!queued) g_diag.netif_txq_drop++;
-  // T = lwIP generated this packet; rc reports queue admission, NOT on-air delivery.
-  trace_ip('T', e, e + 14, (size_t)iplen, queued ? ESP_OK : ESP_ERR_NO_MEM);
-  { UBaseType_t d = uxQueueMessagesWaiting(g_netif_txq);
+  const size_t frameSize = AWDL_TX_HEADROOM + (size_t)iplen;
+  void *item = nullptr;
+  if (xRingbufferSendAcquire(g_netif_txq, &item, frameSize, 0) != pdTRUE) {
+    g_diag.netif_txq_drop++;
+    trace_ip('T', e, e + 14, (size_t)iplen, ESP_ERR_NO_MEM);
+    return ESP_ERR_NO_MEM;
+  }
+  uint8_t *frame = static_cast<uint8_t *>(item);
+  build_awdl_data_at(frame, e, ethertype, iplen, g_awdl_data_seq++);
+  memcpy(frame + AWDL_TX_HEADROOM, e + 14, (size_t)iplen);
+  xRingbufferSendComplete(g_netif_txq, frame);
+  trace_ip('T', e, e + 14, (size_t)iplen, ESP_OK);
+  { UBaseType_t d = 0;
+    vRingbufferGetInfo(g_netif_txq, nullptr, nullptr, nullptr, nullptr, &d);
     if ((uint16_t)d > g_diag.txq_depth_max) g_diag.txq_depth_max = (uint16_t)d; }
   // Wake the cadence so a queued frame does not wait for the next scheduled instant.
   // Guarded: lwIP transmits ND6/MLD the moment the netif comes up, and an
@@ -1748,7 +1735,6 @@ static esp_err_t awdl_netif_transmit(void *h, void *buffer, size_t len) {
 // of the window before the drain begins.
 static void awdl_netif_flush_tx(int budget, int64_t deadline_us) {
   if (!g_netif_txq || budget <= 0) return;
-  static NetifTxFrame tf;
   // Window-gated, and it stays that way -- this was A/B'd on hardware three ways
   // with ping6 over awdl0 (25 probes per run) plus the TLS handshake time:
   //   window-gated only : 0.0% loss, RTT min 11.4 / avg 488.5 / max 968.4 ms, hs 1042-1069ms
@@ -1765,25 +1751,28 @@ static void awdl_netif_flush_tx(int budget, int64_t deadline_us) {
   // round trip belongs to the peer's scheduler. The lever that WOULD help is ch6
   // densification (the mesh was observed going from 1/16 to 5/16 ch6 slots under
   // traffic), and that is the peer's decision, not ours.
-  while (budget-- > 0 && esp_timer_get_time() < deadline_us && in_ch6_window_now() &&
-         xQueueReceive(g_netif_txq, &tf, 0) == pdTRUE) {
+  while (budget-- > 0 && esp_timer_get_time() < deadline_us && in_ch6_window_now()) {
+    size_t size;
+    auto *frame = static_cast<uint8_t *>(xRingbufferReceive(g_netif_txq, &size, 0));
+    if (!frame) break;
     /* The return is READ, at this and every other injection site in this file. Discarding
        it is how a transmit path that never works keeps a counter that says it does.
        netif_tx_sent counts what the driver ACCEPTED;
        netif_tx_err counts what it refused, with the last reason. */
-    esp_err_t te = esp_wifi_80211_tx(WIFI_IF_AP, tf.buf, tf.len, true);
+    esp_err_t te = esp_wifi_80211_tx(WIFI_IF_AP, frame, (int)size, true);
     if (te == ESP_OK) g_diag.netif_tx_sent++;
     else {
       g_diag.netif_tx_err++; g_diag.netif_tx_last_err = (int32_t)te;
       /* Offsets are build_awdl_data_at()'s: FC+dur 4, addr1 at 4, and the IPv6 packet at
          AWDL_TX_HEADROOM (40), so next-header is 46 and the ICMPv6 type 80. */
-      const uint8_t *a1 = tf.buf + 4;
+      const uint8_t *a1 = frame + 4;
       if (a1[0] & 1) g_diag.netif_tx_err_mcast++; else g_diag.netif_tx_err_ucast++;
       for (int i = 0; i < 6; i++) g_diag.netif_tx_err_a1[i] = a1[i];
-      g_diag.netif_tx_err_len = (uint16_t)tf.len;
-      g_diag.netif_tx_err_nh   = (tf.len > 46) ? tf.buf[46] : 0;
-      g_diag.netif_tx_err_icmp = (tf.len > 80 && tf.buf[46] == 58) ? tf.buf[80] : 0;
+      g_diag.netif_tx_err_len = (uint16_t)size;
+      g_diag.netif_tx_err_nh   = (size > 46) ? frame[46] : 0;
+      g_diag.netif_tx_err_icmp = (size > 80 && frame[46] == 58) ? frame[80] : 0;
     }
+    vRingbufferReturnItem(g_netif_txq, frame);
   }
 }
 
@@ -1825,7 +1814,7 @@ static esp_err_t awdl_netif_post_attach(esp_netif_t *netif, void *h) {
 }
 
 static esp_err_t awdl_netif_init(void) {
-  g_netif_txq = xQueueCreate(3, sizeof(NetifTxFrame));
+  g_netif_txq = xRingbufferCreate(NetifTxQueueBytes, RINGBUF_TYPE_NOSPLIT);
   if (!g_netif_txq) return ESP_ERR_NO_MEM;
   static esp_netif_inherent_config_t base = {};
   base.flags = (esp_netif_flags_t)(ESP_NETIF_FLAG_AUTOUP | ESP_NETIF_FLAG_MLDV6_REPORT |
@@ -2174,7 +2163,6 @@ void awdl_identity(struct AwdlIdentity *out) {
   memcpy(out->mac, g_awdl_mac, 6);
   memcpy(out->ll,  g_ll, 16);
   strlcpy(out->instance, g_instance, sizeof(out->instance));
-  strlcpy(out->pair_sid, g_pair_sid, sizeof(out->pair_sid));
 }
 
 void awdl_winstate_read(struct AwdlWinState *out) { awdl_win_read(out); }
@@ -2293,13 +2281,6 @@ esp_err_t awdl_begin(void) {
   snprintf(g_instance, sizeof(g_instance), "%02x%02x%02x%02x%02x%02x",
            g_awdl_mac[0], g_awdl_mac[1], g_awdl_mac[2],
            g_awdl_mac[3], g_awdl_mac[4], g_awdl_mac[5]);
-  /* UUID-shaped session id derived from the MAC, for the pairing TXT. */
-  snprintf(g_pair_sid, sizeof(g_pair_sid),
-           "%02X%02X%02X%02X-%02X%02X-4D5E-8F00-%02X%02X%02X%02X%02X%02X",
-           g_awdl_mac[0], g_awdl_mac[1], g_awdl_mac[2], g_awdl_mac[3],
-           g_awdl_mac[4], g_awdl_mac[5],
-           g_awdl_mac[0], g_awdl_mac[1], g_awdl_mac[2],
-           g_awdl_mac[3], g_awdl_mac[4], g_awdl_mac[5]);
   /* fe80::EUI-64 of that MAC. Derived here, synchronously, and never taken from lwIP's
    * asynchronous link-local: the reverse order opens a boot window in which the identity
    * is zeros. The IDENT line in the diagnostics example VERIFIES the two agree. */
@@ -2409,7 +2390,7 @@ esp_err_t awdl_end(void) {
   }
   free(g_ring);
   g_ring = nullptr;
-  if (g_netif_txq) { vQueueDelete(g_netif_txq); g_netif_txq = nullptr; }
+  if (g_netif_txq) { vRingbufferDelete(g_netif_txq); g_netif_txq = nullptr; }
 
   /* 4. State a later begin() must not inherit. The rings, the window and the tick are
    *    re-initialised by begin() itself; what it does NOT reset is the ND6 seed table,

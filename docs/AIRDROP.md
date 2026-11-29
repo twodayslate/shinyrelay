@@ -2,12 +2,14 @@
 
 This opt-in ESP32 build adds **System → AirDrop** to Shiny Relay 1.1.15.
 Press **B** to choose a destination, then press **A** to listen for two minutes.
-In Files on an iPhone, share one
-`.gb` or `.gbc` file via AirDrop and look for **Chromatic**. Press **A**
+AirDrop uses a direct Wi-Fi link and works independently of the local network.
+In Finder on your Mac, share one `.gb` or `.gbc` file via AirDrop and look for
+**Chromatic**. Press **A**
 on the console to approve the pending request. **B** cancels before the transfer
 finishes receiving. The equivalent serial console commands are
 `airdrop start [auto|device|sd|play]`, `airdrop accept`, `airdrop status`, and
-`airdrop stop`.
+`airdrop stop`. While the receiver is listening, `airdrop status` reports
+whether it has synchronized with nearby peers and is replying to discovery queries.
 
 - **Auto** (default) saves the ROM in the Chromatic's game library. It uses the
   SD card if the console library is unavailable or the ROM will not fit.
@@ -70,7 +72,7 @@ internal game data.
 
 Once the write completes, open **System → AirDrop**. The installer uses
 `mcu/build/airdrop/mcu_fw.bin` by default. On a fresh checkout, download
-`mcu_fw.bin` from the [AirDrop prerelease](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.2)
+`mcu_fw.bin` from the [AirDrop prerelease](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.3)
 and place it there, or pass `--image /path/to/mcu_fw.bin` to each install command.
 You can also build it with the command below. Use `install --official` for the
 cached public Shiny Relay release.
@@ -107,12 +109,12 @@ The image is `mcu/build/airdrop/mcu_fw.bin`. The build uses the Shiny Relay
 Wi-Fi install partition layout. See the generated `flasher_args.json` for
 the layout.
 
-The ESP32 cross-build and the DvZip/CPIO decoder have been checked. The app-only
-USB install, reboot, and AirDrop listener start and stop passed on a physical
-Chromatic with FPGA 18.36. Discovery from an Apple device and a complete file
-transfer still need testing. The receiver uses the nearby-device mode with a
-temporary certificate and local approval. Contacts Only and Bluetooth wake-up
-are outside this build.
+The ESP32 cross-build, AirDrop advertisement encoding, and DvZip/CPIO decoder
+passed their checks. The app-only USB install, reboot, and AirDrop listener
+passed on a physical Chromatic with FPGA 18.36. Finder on macOS 27.2.1 completed
+discovery over the direct Wi-Fi link and showed **Chromatic** under **Other
+Devices**. File transfer and saving still need end-to-end testing. The receiver
+uses the nearby-device mode with a temporary certificate and local approval.
 
 ## Test the archive reader on a host
 

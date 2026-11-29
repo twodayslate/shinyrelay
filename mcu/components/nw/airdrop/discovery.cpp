@@ -4,6 +4,7 @@
 
 #include "vendor/awdl/port/awdl_port_esp32.h"
 #include "vendor/protocol/ad_dnssd.h"
+#include "vendor/protocol/ad_service.h"
 
 namespace {
 AwdlIdentity g_id;
@@ -37,50 +38,12 @@ static uint16_t udp6_checksum(const uint8_t *src, const uint8_t *dst,
   return ck ? ck : 0xffff;
 }
 
-static uint8_t *put_pair_service(uint8_t *p, const char *svc, uint16_t port,
-                                 const char *host) {
-  const char *DNM = "Chromatic";
-  char inst[80];
-  snprintf(inst, sizeof(inst), "%s.%s", DNM, svc);
-  uint8_t *rl, *rs;
-
-  p = put_dnsname(p, svc);
-  *p++ = 0; *p++ = 12; *p++ = 0x00; *p++ = 0x01;
-  *p++ = 0; *p++ = 0; *p++ = 0x11; *p++ = 0x94;
-  rl = p; p += 2; rs = p; p = put_dnsname(p, inst);
-  { uint16_t n = p - rs; rl[0] = n >> 8; rl[1] = n; }
-
-  p = put_dnsname(p, inst);
-  *p++ = 0; *p++ = 33; *p++ = 0x80; *p++ = 0x01;
-  *p++ = 0; *p++ = 0; *p++ = 0x00; *p++ = 0x78;
-  rl = p; p += 2; rs = p;
-  *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
-  *p++ = port >> 8; *p++ = port & 0xff;
-  p = put_dnsname(p, host);
-  { uint16_t n = p - rs; rl[0] = n >> 8; rl[1] = n; }
-
-  p = put_dnsname(p, inst);
-  *p++ = 0; *p++ = 16; *p++ = 0x80; *p++ = 0x01;
-  *p++ = 0; *p++ = 0; *p++ = 0x00; *p++ = 0x78;
-  rl = p; p += 2; rs = p;
-  char at[24], sid[64], dnm[24];
-  snprintf(at, sizeof(at), "at=%s", g_id.instance);
-  snprintf(sid, sizeof(sid), "sid=%s", g_id.pair_sid);
-  snprintf(dnm, sizeof(dnm), "dnm=%s", DNM);
-  const char *kv[4] = { "sn=com.apple.sharingd.AirDrop", at, sid, dnm };
-  for (int i = 0; i < 4; i++) {
-    uint8_t l = (uint8_t)strlen(kv[i]); *p++ = l; memcpy(p, kv[i], l); p += l;
-  }
-  { uint16_t n = p - rs; rl[0] = n >> 8; rl[1] = n; }
-  return p;
-}
-
 static int build_mdns_msg(uint8_t *d) {
   uint8_t *p = d;
   *p++ = 0; *p++ = 0;
   *p++ = 0x84; *p++ = 0x00;
   *p++ = 0; *p++ = 0;
-  *p++ = 0; *p++ = 12;
+  *p++ = 0; *p++ = 6;
 
   *p++ = 0; *p++ = 0;
   *p++ = 0; *p++ = 0;
@@ -108,8 +71,8 @@ static int build_mdns_msg(uint8_t *d) {
   *p++ = 0; *p++ = 16; *p++ = 0x80; *p++ = 0x01;
   *p++ = 0; *p++ = 0; *p++ = 0x00; *p++ = 0x78;
   rl = p; p += 2; rs = p;
-  const char *txt = "flags=1019"; uint8_t tl = strlen(txt);
-  *p++ = tl; memcpy(p, txt, tl); p += tl;
+  const size_t txtLength = sizeof AD_AIRDROP_TXT - 1;
+  *p++ = txtLength; memcpy(p, AD_AIRDROP_TXT, txtLength); p += txtLength;
   { uint16_t n = p - rs; rl[0] = n >> 8; rl[1] = n; }
 
   p = put_dnsname(p, host);
@@ -133,8 +96,6 @@ static int build_mdns_msg(uint8_t *d) {
   *p++ = 0x00; *p++ = 0x05; *p++ = 0x00; *p++ = 0x00; *p++ = 0x80; *p++ = 0x00; *p++ = 0x40;
   { uint16_t n = p - rs; rl[0] = n >> 8; rl[1] = n; }
 
-  p = put_pair_service(p, "_applicationServicePairing._tcp.local", 54763, host);
-  p = put_pair_service(p, "_appSvcPrePair._tcp.local", 54764, host);
   return p - d;
 }
 
@@ -179,7 +140,7 @@ void onFrame(void *, const uint8_t src[6], const uint8_t *ip, size_t length)
 void AirDropStartDiscovery(const AwdlIdentity &identity)
 {
     g_id = identity;
-    own = {g_id.instance, "Chromatic"};
+    own = {g_id.instance};
     replyLength = build_mdns_ip6(reply);
     awdl_rx_tap_set(onFrame, nullptr);
 }

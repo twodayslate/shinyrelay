@@ -42,6 +42,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include "awdl_window.h"
+#include "../../protocol/ad_service.h"
 
 /* Buffer floor the caller must provide. The builder emits a variable-length frame and
  * does NOT bounds-check each of its ~180 writes -- that would be 180 branches guarding
@@ -195,25 +196,15 @@ static size_t awdl_build_mif(uint8_t *b, size_t cap, const struct AwdlMifParams 
   b[p++]=0x00; b[p++]=0x00;                         // weight (BE)
   b[p++]=0x22; b[p++]=0x42;                         // port 8770 (BE)
   b[p++]=0x0C; memcpy(&b[p],m->instance,12); p+=12; b[p++]=0xC0; b[p++]=0x0C; // target <instance>.local
-  // TXT: flags=1019 -- the SAME value the mDNS TXT publishes.
-  // It used to say flags=111611 here, under a comment claiming the two matched. They
-  // did not: 111611 = 0x1B3FB = 1019 (0x3FB) with four spurious high bits (12,13,15,
-  // 16) set: 111611 was the garbage value that 1019 had already replaced elsewhere
-  // -- the replacement just never reached this path. So one DNS-SD instance
-  // name was publishing two different TXT rdata for the same unique record, and the
-  // wrong one about ten times as often (a MIF every ~250ms versus an mDNS announce
-  // every 2.5s). The comment asserting they matched is the kind of thing this project
-  // has learned to distrust: it was checked, and it was false.
-  // Note the three hand-written lengths that all shrink by 2 with the string:
-  // TLV len 35->33, data_len 13->11, and the label length 0x0C->0x0A. Verified by
-  // walking the firmware's own MIFHEX dump.
-  b[p++]=0x02; b[p++]=0x21; b[p++]=0x00;           // type2, TLV len=33 (LE)
+  // TXT: use the same string as the mDNS announcement.
+  const size_t txt_len = sizeof AD_AIRDROP_TXT - 1;
+  b[p++]=0x02; b[p++]=(uint8_t)(23 + txt_len); b[p++]=0x00; // type2, TLV length
   b[p++]=0x10; b[p++]=0x00;                         // name_len=16
   b[p++]=0x0C; memcpy(&b[p],m->instance,12); p+=12; b[p++]=0xC0; b[p++]=0x07;
   b[p++]=0x10;                                     // TXT
-  b[p++]=0x0B; b[p++]=0x00;                         // data_len=11
+  b[p++]=(uint8_t)(1 + txt_len); b[p++]=0x00;       // data_len
   b[p++]=0x00; b[p++]=0x00;                         // class
-  b[p++]=0x0A; memcpy(&b[p],"flags=1019",10); p+=10;
+  b[p++]=(uint8_t)txt_len; memcpy(&b[p], AD_AIRDROP_TXT, txt_len); p+=txt_len;
 
   // ---- ht_capabilities (type 7) content=8 ----
   b[p++]=0x07; b[p++]=0x08; b[p++]=0x00;

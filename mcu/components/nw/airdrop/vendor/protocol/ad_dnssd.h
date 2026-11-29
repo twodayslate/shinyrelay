@@ -133,24 +133,14 @@ static bool ad_dns_name_ok(const uint8_t *m, int mlen, int p) {
 
 /* ------------------------------------------------------------------------- */
 
-/* What we advertise. Both strings are exactly the ones the responder puts on the wire:
-   `instance` is the 12-hex service instance, `device_name` the DNM the two pairing
-   services use. If these ever disagree with the encoder, suppression decides against a
-   record we do not actually send -- so they must come from the same place. */
 struct AdDnssdOwn {
   const char *instance;
-  const char *device_name;
 };
 
-/* The four service names we answer a PTR browse for, paired with which of the two
-   identity strings forms the first label of our answer. NULL means the answer's rdata
-   is a bare service name rather than "<label>.<service>". */
-struct AdDnssdPtr { const char *service; int label; };   /* label: 0=instance 1=dnm 2=none */
+struct AdDnssdPtr { const char *service; bool instance_label; };
 static const struct AdDnssdPtr AD_DNSSD_PTRS[] = {
-  { "_airdrop._tcp.local",                   0 },
-  { "_applicationServicePairing._tcp.local", 1 },
-  { "_appSvcPrePair._tcp.local",             1 },
-  { "_services._dns-sd._udp.local",          2 },   /* answer rdata is _airdrop._tcp.local */
+  { "_airdrop._tcp.local",          true },
+  { "_services._dns-sd._udp.local", false },
 };
 #define AD_DNSSD_NPTR (int)(sizeof(AD_DNSSD_PTRS) / sizeof(AD_DNSSD_PTRS[0]))
 
@@ -160,7 +150,7 @@ static const struct AdDnssdPtr AD_DNSSD_PTRS[] = {
    including any message we cannot fully parse. Never suppress on doubt. */
 static bool ad_dnssd_known_answer_suppresses(const uint8_t *m, int mlen,
                                              const struct AdDnssdOwn *own) {
-  if (mlen < 12 || !own || !own->instance || !own->device_name) return false;
+  if (mlen < 12 || !own || !own->instance) return false;
   if (m[2] & 0x80) return false;                       /* a response, not a query */
   int qd = (m[4] << 8) | m[5];
   int an = (m[6] << 8) | m[7];
@@ -197,10 +187,9 @@ static bool ad_dnssd_known_answer_suppresses(const uint8_t *m, int mlen,
       if (!ad_dns_name_eq(m, mlen, q_off[i], AD_DNSSD_PTRS[k].service)) continue;
       answerable++;
       /* Is OUR answer to this question already in the Known-Answer list? */
-      const char *lab = (AD_DNSSD_PTRS[k].label == 0) ? own->instance
-                      : (AD_DNSSD_PTRS[k].label == 1) ? own->device_name : NULL;
-      const char *rest = (AD_DNSSD_PTRS[k].label == 2) ? "_airdrop._tcp.local"
-                                                       : AD_DNSSD_PTRS[k].service;
+      const bool instance_label = AD_DNSSD_PTRS[k].instance_label;
+      const char *lab = instance_label ? own->instance : NULL;
+      const char *rest = instance_label ? AD_DNSSD_PTRS[k].service : "_airdrop._tcp.local";
       int a = an_start;
       for (int j = 0; j < an; j++) {
         int aname = a;
@@ -243,7 +232,7 @@ static bool ad_dnssd_known_answer_suppresses(const uint8_t *m, int mlen,
  * question names a record we hold, returns false.
  */
 static bool ad_dnssd_asks_us(const uint8_t *m, int mlen, const struct AdDnssdOwn *own) {
-  if (mlen < 12 || !own || !own->instance || !own->device_name) return true;
+  if (mlen < 12 || !own || !own->instance) return true;
   if (m[2] & 0x80) return true;                     /* a response, not a query */
   int qd = (m[4] << 8) | m[5];
   if (qd <= 0) return true;
@@ -270,10 +259,6 @@ static bool ad_dnssd_asks_us(const uint8_t *m, int mlen, const struct AdDnssdOwn
        re-queries forever (which is why they are in the message at all). */
     if (ad_dns_name_eq2(m, mlen, name, own->instance, "_airdrop._tcp.local")) return true;
     if (ad_dns_name_eq2(m, mlen, name, own->instance, "local")) return true;
-    if (ad_dns_name_eq2(m, mlen, name, own->device_name,
-                        "_applicationServicePairing._tcp.local")) return true;
-    if (ad_dns_name_eq2(m, mlen, name, own->device_name,
-                        "_appSvcPrePair._tcp.local")) return true;
   }
   return false;
 }

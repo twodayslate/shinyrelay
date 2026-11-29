@@ -51,10 +51,8 @@ esp_err_t awdl_begin(void);
  * The two tasks are asked to leave and are waited for; they are never deleted from
  * outside, because the frame task takes a spinlock that no later begin() could release.
  * The radio goes down before the netif, so no frame arrives for an interface that is
- * already gone. Roughly 21.2 KB of that is the netif transmit queue alone -- sixteen slots
- * of MTU + headroom, 1,322 bytes each. It was 25.6 KB while a slot was a flat 1,600, and
- * shrinking the frame to the MTU is what returned the difference; a stale figure here would
- * have hidden the saving that change was made for.
+ * already gone. The netif transmit ring holds 4 KiB of variable-length frames and is
+ * freed after the tasks and netif are stopped.
  *
  * Returns ESP_OK, or ESP_ERR_INVALID_STATE if the link was not up or a task did not
  * acknowledge within one second -- and in that case NOTHING is freed and the link keeps
@@ -121,7 +119,6 @@ struct AwdlIdentity {
   uint8_t mac[6];        /* our AWDL interface MAC (locally administered)             */
   uint8_t ll[16];        /* fe80::EUI-64 of that MAC -- the address peers connect to  */
   char    instance[16];  /* 12-hex service-instance and host label                    */
-  char    pair_sid[48];  /* UUID-shaped session id carried in the pairing TXT         */
 };
 void awdl_identity(struct AwdlIdentity *out);
 

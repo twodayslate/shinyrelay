@@ -21,7 +21,7 @@ idf_component_register(SRCS ${srcs}
                     INCLUDE_DIRS ${incs}
                     REQUIRES l10n sdcard cwl battery crc console esp_driver_uart esp_http_client esp_timer nvs_flash esp_wifi
                              esp_app_format mbedtls lwip esp_system esp_partition app_update bootloader_support spi_flash
-                    PRIV_REQUIRES ${priv_reqs})
+                    PRIV_REQUIRES esp_ringbuf ${priv_reqs})
 # every function's stack frame is written next to its object (.su): tools/check_stack.py reads
 # them for the console handlers (usb-cart-1 overflowed console_repl's 4 KB with a 3.4 KB frame)
 target_compile_options(${COMPONENT_LIB} PRIVATE -fstack-usage)
