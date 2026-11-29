@@ -763,6 +763,9 @@ void worker(void *)
         NW_RecvHold(false);
         CWL_NetHold(false);
     }
+    const int64_t libraryDeadline = esp_timer_get_time() + 4 * Second;
+    while (!stop && CfRc_LibBusy() && esp_timer_get_time() < libraryDeadline)
+        vTaskDelay(pdMS_TO_TICKS(50));
     unsigned major = 0, minor = 0;
     if (!radioNeedsCleanup && !stop && !CWL_NetHeld() && !CWL_CartHeld() && !NW_RecvHeld() &&
         !CfDev_ShareOthersBusy() && !CfRc_Playing() &&
@@ -799,6 +802,7 @@ void worker(void *)
             saveResult = AirDropSaveResult::Failed;
         }
     } else if (!stop) {
+        if (CfRc_LibBusy()) receiveError = "GAME LIBRARY BUSY";
         puts("airdrop: busy or RAM cart unavailable");
     }
     if (radioNeedsCleanup) puts("airdrop: radio teardown incomplete");

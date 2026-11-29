@@ -41,7 +41,7 @@ struct AwdlTickCfg {
                                    announce may only ride a MIF, MIFs exist only inside the
                                    window, and the window comes round once per 1.048576 s,
                                    so 2,500 ms rounds up to the third cycle. MEASURED. */
-  uint32_t tx_worst_us;         /* 7,073 -- the DRAIN admission test, never the MIF's */
+  uint32_t tx_worst_us;         /* 7,073 -- leave this much time before the next MIF */
   uint8_t  drain_budget;        /* frames per pass */
 };
 
@@ -306,16 +306,17 @@ static void awdl_tick_step(struct AwdlTick *t, const struct AwdlTickIn *in,
     inst = t->run_open_us + (int64_t)t->mif_k * c->mif_period_us;
   }
 
-  /* The drain. Admitted only with room for the worst measured injection, and only while
-     that room ends before the next MIF instant -- otherwise a mid-run wake front-loads the
-     budget into the shared driver queue directly ahead of the frame that keeps us visible. */
+  /* Leave room for a frame to finish before the next MIF. At the end of a run
+     the window already excludes its guard band, which covers the injection. */
   if (open_now) {
     int64_t remaining = awdl_window_remaining_at(&w, in->phase_us);
-    int64_t until_next_mif = (inst < t->run_end_us) ? (inst - in->now_us) : remaining;
-    int64_t room = (remaining < until_next_mif) ? remaining : until_next_mif;
-    if (room > (int64_t)c->tx_worst_us) {
+    int64_t end_slack = (int64_t)c->tx_worst_us - w.guard_us;
+    int64_t deadline = in->now_us + remaining - (end_slack > 0 ? end_slack : 0);
+    if (inst < t->run_end_us && inst - (int64_t)c->tx_worst_us < deadline)
+      deadline = inst - (int64_t)c->tx_worst_us;
+    if (deadline > in->now_us) {
       out->drain_max = c->drain_budget;
-      out->drain_until_us = in->now_us + room - (int64_t)c->tx_worst_us;
+      out->drain_until_us = deadline;
     }
   }
 
