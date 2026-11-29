@@ -87,13 +87,14 @@ static uint32_t millis()
 #define RING_SLOTS 4
 #define SNAP_LEN   1600
 static constexpr size_t AwdlTaskStack = 4608;
-struct RawFrame {
+struct RawFrameInfo {
   uint32_t rx_ts;    /* hardware rx timestamp (us)                            */
   int64_t  now_us;   /* esp_timer at callback entry, for TX-window conversion */
   int8_t   rssi;
   uint16_t len;
-  uint8_t  data[SNAP_LEN];
 };
+static_assert(SNAP_LEN % sizeof(uint32_t) == 0, "receive slots must be word-aligned");
+using FrameWords = uint32_t[SNAP_LEN / sizeof(uint32_t)];
 
 /* Forward declarations -- see the note at the top of this file. Six calls precede their
  * definitions, and awdl_cadence_task_fn is handed to xTaskCreatePinnedToCore before it
@@ -553,9 +554,12 @@ static const float SRCHIST_THRESH = 0.35f;  // ch6 above 35% of (peak - backgrou
 
 // ============================================================================
 // Lock-free SPSC ring: WiFi callback (core0, producer) -> proc task (core1)
-// (RawFrame / RING_SLOTS / SNAP_LEN defined in awdl_sync.h)
 // ============================================================================
-static RawFrame *g_ring;
+// The queue can live in instruction RAM, which requires aligned word access.
+// Keep byte parsing in DRAM using a single frame buffer owned by the consumer.
+static FrameWords *g_ring;
+static RawFrameInfo g_ring_info[RING_SLOTS];
+static FrameWords *g_rx_frame;
 static struct AwdlRing g_ring_cur;     // cursors + drop count (awdl_ring.h)
 static_assert(AWDL_RING_POW2(RING_SLOTS), "RING_SLOTS must be a power of two");
 
@@ -581,13 +585,20 @@ static void sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
   // blocking here costs the transmit window. awdl_ring counts what was dropped.
   int slot = awdl_ring_reserve(&g_ring_cur);
   if (slot >= 0) {
-    RawFrame *f = &g_ring[slot];
-    f->rx_ts = pkt->rx_ctrl.timestamp;
-    f->now_us = t0;
-    f->rssi = pkt->rx_ctrl.rssi;
-    uint16_t L = len > SNAP_LEN ? SNAP_LEN : len;
-    f->len = L;
-    memcpy(f->data, pl, L);
+    const uint16_t copied = len > SNAP_LEN ? SNAP_LEN : len;
+    g_ring_info[slot] = {pkt->rx_ctrl.timestamp, t0, static_cast<int8_t>(pkt->rx_ctrl.rssi), copied};
+    volatile uint32_t *words = g_ring[slot];
+    const size_t full_words = copied / sizeof(uint32_t);
+    for (size_t i = 0; i < full_words; ++i) {
+      uint32_t word;
+      memcpy(&word, pl + i * sizeof word, sizeof word);
+      words[i] = word;
+    }
+    if (const size_t tail = copied % sizeof(uint32_t)) {
+      uint32_t word = 0;
+      memcpy(&word, pl + full_words * sizeof word, tail);
+      words[full_words] = word;
+    }
     awdl_ring_commit(&g_ring_cur);
   }
   uint32_t dt = (uint32_t)(esp_timer_get_time() - t0);
@@ -1032,9 +1043,8 @@ static void handle_data(const uint8_t *pl, uint16_t len) {
 }
 
 
-static void process_frame(const RawFrame *f) {
+static void process_frame(const RawFrameInfo *f, const uint8_t *pl) {
   int64_t t0 = esp_timer_get_time();
-  const uint8_t *pl = f->data;
   const uint16_t len = f->len;
   g_diag.last_rssi = f->rssi;
   const uint8_t fc = pl[0];
@@ -1197,8 +1207,12 @@ static void proc_task(void *) {
     if (g_awdl_stop) { g_proc_stopped = true; vTaskDelete(nullptr); }
     bool did = false;
     for (int slot; (slot = awdl_ring_peek(&g_ring_cur)) >= 0; ) {
-      process_frame(&g_ring[slot]);
+      const RawFrameInfo frame = g_ring_info[slot];
+      const volatile uint32_t *words = g_ring[slot];
+      const size_t count = (frame.len + sizeof(uint32_t) - 1) / sizeof(uint32_t);
+      for (size_t i = 0; i < count; ++i) (*g_rx_frame)[i] = words[i];
       awdl_ring_release(&g_ring_cur);
+      process_frame(&frame, reinterpret_cast<const uint8_t *>(*g_rx_frame));
       did = true;
     }
     if (!did) vTaskDelay(1);   // ~1 tick idle; bursts drain immediately
@@ -2254,9 +2268,15 @@ esp_err_t awdl_begin(void) {
   if (g_ring) return ESP_ERR_INVALID_STATE;
   g_proc_stopped = false;
   g_cad_stopped = false;
-  g_ring = static_cast<RawFrame *>(calloc(RING_SLOTS, sizeof *g_ring));
-  if (!g_ring) {
-    puts("airdrop: cannot allocate AWDL receive queue");
+  g_ring = static_cast<FrameWords *>(heap_caps_malloc(RING_SLOTS * sizeof *g_ring,
+                                                     MALLOC_CAP_INTERNAL | MALLOC_CAP_32BIT));
+  g_rx_frame = static_cast<FrameWords *>(malloc(sizeof *g_rx_frame));
+  if (!g_ring || !g_rx_frame) {
+    puts("airdrop: cannot allocate AWDL receive buffers");
+    free(g_rx_frame);
+    free(g_ring);
+    g_rx_frame = nullptr;
+    g_ring = nullptr;
     return ESP_ERR_NO_MEM;
   }
   awdl_ring_init(&g_ring_cur, RING_SLOTS);
@@ -2390,6 +2410,8 @@ esp_err_t awdl_end(void) {
   }
   free(g_ring);
   g_ring = nullptr;
+  free(g_rx_frame);
+  g_rx_frame = nullptr;
   if (g_netif_txq) { vRingbufferDelete(g_netif_txq); g_netif_txq = nullptr; }
 
   /* 4. State a later begin() must not inherit. The rings, the window and the tick are

@@ -21,6 +21,7 @@
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/net_sockets.h"
 #include "mbedtls/pk.h"
+#include "mbedtls/platform.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/ssl_cache.h"
 #include "mbedtls/x509_crt.h"
@@ -29,6 +30,7 @@
 
 extern "C" {
 #include "cf_esp.h"
+#include "cf_inflate.h"
 #include "cf_rc_dev.h"
 #include "cwl.h"
 #include "cwl_online.h"
@@ -52,12 +54,51 @@ constexpr int64_t Second = 1000000;
 constexpr size_t PendingConnections = 4;
 constexpr int64_t HandshakeTimeout = 12 * Second;
 constexpr int64_t HandshakeIdle = 1200 * 1000;
+constexpr size_t TlsRecordReserve = 13 * 1024;
+constexpr size_t LargeTlsAllocation = 4096;
 std::atomic<AirDropState> state{AirDropIdle};
 std::atomic<AirDropDestination> destination{AirDropAuto};
 std::atomic<AirDropSaveResult> saveResult{AirDropSaveResult::None};
+std::atomic<const char *> receiveError{nullptr};
+std::atomic<uint32_t> receivedBytes{0};
+std::atomic<uint32_t> expectedBytes{0};
 std::atomic_bool stop;
-std::atomic_bool approved;
 bool radioNeedsCleanup; // Only accessed by the receive worker.
+
+bool activeState(AirDropState current)
+{
+    return (current >= AirDropStarting && current <= AirDropSaving) || current == AirDropApproved;
+}
+
+// The receiver owns one TLS context at a time. Reserve space for larger
+// records before Wi-Fi fragments the heap.
+thread_local void *tlsRecordMemory;
+thread_local bool tlsRecordInUse;
+
+void *tlsCalloc(size_t count, size_t size)
+{
+    if (tlsRecordMemory && !tlsRecordInUse && size && count <= SIZE_MAX / size) {
+        const size_t bytes = count * size;
+        if (bytes > TlsRecordReserve) {
+            // Return the reserve to the heap so it can join any adjacent free space.
+            heap_caps_free(tlsRecordMemory);
+            tlsRecordMemory = nullptr;
+        } else if (bytes >= LargeTlsAllocation) {
+            tlsRecordInUse = true;
+            return memset(tlsRecordMemory, 0, bytes);
+        }
+    }
+    void *pointer = heap_caps_calloc(count, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!pointer && activeState(state.load()))
+        printf("airdrop: TLS could not allocate %zu bytes\n", count * size);
+    return pointer;
+}
+
+void tlsFree(void *pointer)
+{
+    if (pointer && pointer == tlsRecordMemory) tlsRecordInUse = false;
+    else heap_caps_free(pointer);
+}
 
 int radioEntropy(void *, unsigned char *buffer, size_t size)
 {
@@ -234,7 +275,12 @@ struct Connection {
                 count = mbedtls_ssl_read(&ssl, buffer, sizeof buffer);
                 if (!waitForIo(count)) return -1;
             } while (count == MBEDTLS_ERR_SSL_WANT_READ || count == MBEDTLS_ERR_SSL_WANT_WRITE);
-            if (count <= 0) return -1;
+            if (count <= 0) {
+                if (count != 0 && count != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
+                    printf("airdrop: TLS read failed (%d), largest heap block %zu\n", count,
+                           heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+                return -1;
+            }
             pending = count;
             offset = 0;
         }
@@ -416,6 +462,7 @@ struct Transfer {
     {
         auto &game = static_cast<Transfer *>(context)->game;
         game.size = size;
+        expectedBytes = size;
         const char *extension = !strcasecmp(strrchr(basename, '.'), ".gbc") ? ".gbc" : ".gb";
         if (sdc_clean_file(basename, extension, game.file, sizeof game.file))
             snprintf(game.file, sizeof game.file, "game%s", extension);
@@ -426,7 +473,7 @@ struct Transfer {
     {
         auto &self = *static_cast<Transfer *>(context);
         if (!self.body.conn.active()) return false;
-        if (!self.ramHeld) {
+        if (self.written < sizeof self.header) {
             const size_t take = std::min<size_t>(size, sizeof self.header - self.written);
             memcpy(self.header + self.written, data, take);
             self.written += take;
@@ -437,8 +484,7 @@ struct Transfer {
                 CfDev_ShareOthersBusy()) return false;
             cf_title_from_header(cart, self.game.title);
             self.game.saveSize = cf_lib_cart_save(info.type, info.ramsz);
-            self.ramHeld = true;
-            if (CfRc_RamBegin() || CfRc_RamPut(0, self.header, sizeof self.header)) return false;
+            if (!self.beginRam() || CfRc_RamPut(0, self.header, sizeof self.header)) return false;
             self.game.crc = cf_crc32(0, self.header, sizeof self.header);
             data += take;
             size -= take;
@@ -446,7 +492,28 @@ struct Transfer {
         if (size && CfRc_RamPut(self.written, data, size)) return false;
         self.game.crc = cf_crc32(self.game.crc, data, size);
         self.written += size;
+        receivedBytes = self.written;
         return true;
+    }
+
+    bool beginRam()
+    {
+        if (ramHeld) return true;
+        if (CfDev_ShareOthersBusy()) return false;
+        ramHeld = true;
+        return CfRc_RamBegin() == 0;
+    }
+
+    static int readHistory(void *context, uint32_t offset, uint8_t *data)
+    {
+        const auto &self = *static_cast<Transfer *>(context);
+        return self.body.conn.active() ? CfRc_ScratchRead(offset, data, CF_INFL_STREAM_SEGMENT) : -1;
+    }
+
+    static int writeHistory(void *context, uint32_t offset, const uint8_t *data)
+    {
+        auto &self = *static_cast<Transfer *>(context);
+        return self.body.conn.active() && self.beginRam() ? CfRc_ScratchWriteKib(offset, data) : -1;
     }
 
     bool finish()
@@ -460,7 +527,6 @@ struct Receiver {
     AirDropGame &game;
     sockaddr_in6 permitted{};
     int64_t permissionUntil = 0;
-    bool transferFailed = false;
 
     explicit Receiver(AirDropGame &game) : game(game) {}
 
@@ -503,24 +569,24 @@ struct Receiver {
                 conn.response("409 Conflict");
                 return false;
             }
-            approved = false;
             state = AirDropPending;
             char address[INET6_ADDRSTRLEN];
             inet_ntop(AF_INET6, &peer.sin6_addr, address, sizeof address);
             printf("airdrop: request from %s. Use airdrop accept to receive it.\n", address);
             conn.deadline = std::min(until, esp_timer_get_time() + 25 * Second);
-            while (!approved && conn.active()) vTaskDelay(pdMS_TO_TICKS(25));
-            if (!approved || !conn.active()) {
-                state = AirDropListening;
+            while (state == AirDropPending && conn.active()) vTaskDelay(pdMS_TO_TICKS(25));
+            if (state != AirDropApproved || !conn.active()) {
+                receiveError = "APPROVAL TIMED OUT";
                 conn.deadline = esp_timer_get_time() + Second;
                 conn.response("403 Forbidden");
                 return false;
             }
-            state = AirDropReceiving;
+            conn.deadline = esp_timer_get_time() + HandshakeTimeout;
             // Consume the full Ask body before parsing an Upload on this stream.
             if (!body.drain() || !identity(conn, false, !req.close)) {
-                state = AirDropListening;
-                puts("airdrop: could not finish the approved request");
+                receiveError = "SENDER CONNECTION LOST";
+                printf("airdrop: could not finish approval (%lu/%lu metadata bytes)\n",
+                       static_cast<unsigned long>(body.consumed), static_cast<unsigned long>(req.length));
                 return false;
             }
             permitted = peer;
@@ -535,9 +601,11 @@ struct Receiver {
             }
             permissionUntil = 0;
             conn.deadline = std::min(until + 90 * Second, esp_timer_get_time() + 90 * Second);
+            state = AirDropReceiving;
             puts("airdrop: receiving upload");
             Transfer transfer{body, {}};
-            AirDropArchiveIO io{&transfer, Transfer::read, Transfer::begin, Transfer::write};
+            const AirDropArchiveIO io{&transfer, Transfer::read, Transfer::begin, Transfer::write,
+                                      Transfer::readHistory, Transfer::writeHistory};
             const auto result = AirDropReadArchive(io, CF_RC_ROM_MAX);
             if (result == AirDropArchiveResult::Ok && transfer.finish() && conn.response("200 OK")) {
                 state = AirDropSaving;
@@ -548,7 +616,7 @@ struct Receiver {
                 if (result == AirDropArchiveResult::NoMemory) conn.response("503 Service Unavailable");
                 else conn.response("422 Unprocessable Content");
                 printf("airdrop: upload failed (%d)\n", int(result));
-                transferFailed = true;
+                receiveError = result == AirDropArchiveResult::NoMemory ? "RECEIVER OUT OF MEMORY" : "COULD NOT RECEIVE ROM";
             }
         } else {
             conn.response("404 Not Found");
@@ -579,7 +647,7 @@ struct Receiver {
         int64_t handshakeStart = 0;
         int result = MBEDTLS_ERR_SSL_WANT_READ;
         bool awaitingUpload = false;
-        while (!stop && !game.size && !transferFailed && esp_timer_get_time() < std::max(end, permissionUntil)) {
+        while (!stop && !game.size && !receiveError && esp_timer_get_time() < std::max(end, permissionUntil)) {
             fd_set readable, writable;
             FD_ZERO(&readable);
             FD_ZERO(&writable);
@@ -587,9 +655,8 @@ struct Receiver {
             int lastFd = listener;
             const int64_t beforePoll = esp_timer_get_time();
             if (permissionUntil && beforePoll >= permissionUntil) {
-                permissionUntil = 0;
-                state = AirDropListening;
-                puts("airdrop: upload did not arrive before approval expired");
+                receiveError = "UPLOAD DID NOT START";
+                break;
             }
             const int64_t until = std::max(end, permissionUntil);
             for (auto &entry : pending) {
@@ -739,9 +806,23 @@ void worker(void *)
         Sd_Lend();
         const bool quiet = CwlOnline_Quiet(5000) && NW_DropClient(5000);
         esp_err_t error = quiet && !stop ? CWL_WifiDriverInit() : ESP_ERR_INVALID_STATE;
-        if (error == ESP_OK) error = awdl_begin();
+        if (error == ESP_OK) {
+            (void)CfRc_LibNetClose();
+            (void)CfRc_LibSettle(1500);
+            tlsRecordMemory = heap_caps_malloc(TlsRecordReserve, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            error = awdl_begin();
+            if (error == ESP_ERR_NO_MEM && tlsRecordMemory && !stop) {
+                // Keep discovery available when Wi-Fi needs the reserved space.
+                heap_caps_free(tlsRecordMemory);
+                tlsRecordMemory = nullptr;
+                error = awdl_begin();
+            }
+        }
         if (error == ESP_OK) {
             radioNeedsCleanup = true;
+            printf("airdrop: TLS record reserve %zu bytes, free heap %zu bytes\n",
+                   tlsRecordMemory ? TlsRecordReserve : 0,
+                   heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
             {
                 Receiver receiver(game);
                 receiver.run();
@@ -750,6 +831,8 @@ void worker(void *)
         } else {
             printf("airdrop: radio start failed: %s\n", esp_err_to_name(error));
         }
+        heap_caps_free(tlsRecordMemory);
+        tlsRecordMemory = nullptr;
         if (!radioNeedsCleanup) {
             if (game.size) saveResult = AirDropStore(game, target);
             NW_RecvHold(false);
@@ -770,6 +853,8 @@ void worker(void *)
         printf("airdrop: %s\n", NwAirDrop_ResultText());
         state = complete ? AirDropComplete : AirDropSaveFailed;
     } else {
+        if (!stop && !receiveError && state == AirDropApproved) receiveError = "UPLOAD DID NOT START";
+        if (receiveError && !stop) printf("airdrop: %s\n", receiveError.load());
         state = stop && !radioNeedsCleanup ? AirDropIdle : AirDropFailed;
     }
     vTaskDelete(nullptr);
@@ -781,7 +866,7 @@ int command(int argc, char **argv)
         const auto current = state.load();
         printf("airdrop: state %d, largest heap block %zu\n", int(current),
                heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-        if (current == AirDropListening || current == AirDropPending || current == AirDropReceiving) {
+        if (current == AirDropApproved || current == AirDropListening || current == AirDropPending || current == AirDropReceiving) {
             struct AwdlStatus link;
             awdl_status_read(&link);
             AwdlIdentity identity;
@@ -825,8 +910,18 @@ int command(int argc, char **argv)
 AirDropState NwAirDrop_State(void) { return state; }
 AirDropDestination NwAirDrop_Destination(void) { return destination; }
 
+int NwAirDrop_Progress(void)
+{
+    const auto total = expectedBytes.load();
+    return total ? int(100 * std::min(receivedBytes.load(), total) / total) : -1;
+}
+
 const char *NwAirDrop_ResultText(void)
 {
+    if (state == AirDropFailed) {
+        const char *error = receiveError;
+        return error ? error : "";
+    }
     using Result = AirDropSaveResult;
     switch (saveResult.load()) {
     case Result::None: return "";
@@ -846,18 +941,19 @@ const char *NwAirDrop_ResultText(void)
 
 int NwAirDrop_Active(void)
 {
-    const auto current = state.load();
-    return current >= AirDropStarting && current <= AirDropSaving;
+    return activeState(state.load());
 }
 
 int NwAirDrop_Start(AirDropDestination target)
 {
     auto previous = state.load();
-    if (target < AirDropAuto || target >= AirDropDestinationCount ||
-        (previous >= AirDropStarting && previous <= AirDropSaving)) return 1;
+    if (target < AirDropAuto || target >= AirDropDestinationCount || activeState(previous)) return 1;
     if (!state.compare_exchange_strong(previous, AirDropStarting)) return 1;
     destination = target;
     saveResult = AirDropSaveResult::None;
+    receiveError = nullptr;
+    receivedBytes = 0;
+    expectedBytes = 0;
     stop = false;
     if (xTaskCreate(worker, "airdrop", 10240, nullptr, 3, nullptr) != pdPASS) {
         state = AirDropFailed;
@@ -868,7 +964,8 @@ int NwAirDrop_Start(AirDropDestination target)
 
 void NwAirDrop_Approve(void)
 {
-    if (state == AirDropPending) approved = true;
+    auto pending = AirDropPending;
+    state.compare_exchange_strong(pending, AirDropApproved);
 }
 
 void NwAirDrop_Cancel(void)
@@ -883,12 +980,13 @@ void NwAirDrop_Cancel(void)
 void NwAirDrop_MenuClosed(void)
 {
     const auto current = state.load();
-    if (current == AirDropStarting || current == AirDropListening || (current == AirDropPending && !approved))
+    if (current == AirDropStarting || current == AirDropListening || current == AirDropPending)
         NwAirDrop_Cancel();
 }
 
 extern "C" void NwAirDrop_Register(void)
 {
+    mbedtls_platform_set_calloc_free(tlsCalloc, tlsFree);
     esp_console_cmd_t cmd{};
     cmd.command = "airdrop";
     cmd.help = "Receive a ROM over AirDrop: airdrop start [auto|device|sd|play]";

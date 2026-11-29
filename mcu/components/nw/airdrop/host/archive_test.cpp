@@ -1,4 +1,5 @@
 #include "../archive.h"
+#include "cf_inflate.h"
 
 #include <algorithm>
 #include <cassert>
@@ -51,6 +52,9 @@ struct Fixture {
     size_t offset = 0;
     uint32_t declared = 0;
     std::string basename;
+    uint8_t history[CF_INFL_STREAM_WINDOW];
+    bool failHistoryRead = false;
+    size_t historyReads = 0;
 
     static int read(void *context, uint8_t *data, size_t size)
     {
@@ -76,9 +80,27 @@ struct Fixture {
         return true;
     }
 
+    static int readHistory(void *context, uint32_t offset, uint8_t *data)
+    {
+        auto &f = *static_cast<Fixture *>(context);
+        assert(offset % CF_INFL_STREAM_SEGMENT == 0 && offset < sizeof f.history);
+        ++f.historyReads;
+        if (f.failHistoryRead) return -1;
+        memcpy(data, f.history + offset, CF_INFL_STREAM_SEGMENT);
+        return 0;
+    }
+
+    static int writeHistory(void *context, uint32_t offset, const uint8_t *data)
+    {
+        auto &f = *static_cast<Fixture *>(context);
+        assert(offset % CF_INFL_STREAM_SEGMENT == 0 && offset < sizeof f.history);
+        memcpy(f.history + offset, data, CF_INFL_STREAM_SEGMENT);
+        return 0;
+    }
+
     AirDropArchiveResult decode()
     {
-        return AirDropReadArchive({this, read, begin, write}, 256 * 1024);
+        return AirDropReadArchive({this, read, begin, write, readHistory, writeHistory}, 256 * 1024);
     }
 };
 
@@ -105,6 +127,7 @@ int main()
         Fixture decoded{body};
         assert(decoded.decode() == AirDropArchiveResult::Ok);
         assert(decoded.declared == rom.size() && decoded.rom == rom && decoded.basename == "GAME.GBC");
+        assert((decoded.historyReads > 0) == compressed);
 
         Bytes terminated = body;
         appendLength(terminated, 0);
@@ -115,6 +138,9 @@ int main()
         assert(trailing.decode() == AirDropArchiveResult::Invalid);
 
         if (compressed) {
+            Fixture historyUnavailable{body};
+            historyUnavailable.failHistoryRead = true;
+            assert(historyUnavailable.decode() == AirDropArchiveResult::Invalid);
             body.back() ^= 1;
             Fixture corrupt{body};
             assert(corrupt.decode() == AirDropArchiveResult::Invalid);

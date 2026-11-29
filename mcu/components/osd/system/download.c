@@ -263,6 +263,7 @@ OSD_Result_t AirDrop_Draw(void *arg)
         [AirDropComplete] = "TRANSFER  COMPLETE",
         [AirDropFailed] = "NO  ROM  RECEIVED",
         [AirDropSaveFailed] = "COULD  NOT  SAVE",
+        [AirDropApproved] = "WAITING  FOR  ROM",
     };
     static const char *const choices[AirDropDestinationCount] = {
         [AirDropAuto] = "AUTO",
@@ -273,8 +274,18 @@ OSD_Result_t AirDrop_Draw(void *arg)
     const bool canStart = AirDropCanStart(state);
     const AirDropDestination choice = canStart ? (AirDropDestination)_Ctx.AirDropChoice : NwAirDrop_Destination();
     const char *detail = NULL;
+    char progress[kTextLen];
     if (state == AirDropListening) detail = "FROM  THE  SHARE  SHEET";
-    else if (state == AirDropComplete || state == AirDropSaveFailed) detail = NwAirDrop_ResultText();
+    else if (state == AirDropApproved) detail = "APPROVED  ON  CHROMATIC";
+    else if (state == AirDropReceiving) {
+        const int percent = NwAirDrop_Progress();
+        if (percent >= 0) {
+            snprintf(progress, sizeof progress, "%d%%", percent);
+            detail = progress;
+        }
+    }
+    else if (state == AirDropComplete || state == AirDropFailed || state == AirDropSaveFailed)
+        detail = NwAirDrop_ResultText();
     else if (state == AirDropIdle && choice == AirDropAuto) detail = "CHROMATIC, THEN SD";
     const char *R[kRows] = { "AIRDROP", message[state],
         detail, choices[choice], NULL, canStart ? "A:  LISTEN" : state == AirDropPending ? "A:  ACCEPT" : NULL,

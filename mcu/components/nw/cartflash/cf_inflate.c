@@ -100,16 +100,35 @@ static HOT int decode_fast(cf_infl_t *s, const uint16_t *fast, int fb, const uin
 static HOT uint8_t *at(cf_infl_t *s, uint32_t p)
 {
 #ifdef CONFIG_NW_AIRDROP
-    p &= s->window_mask;
+    if (s->history) return s->history->output + (p & (CF_INFL_STREAM_SEGMENT - 1u));
 #endif
     return s->seg[p >> s->seg_shift] + (p & ((1u << s->seg_shift) - 1u));
+}
+static HOT const uint8_t *source(cf_infl_t *s, uint32_t pos, uint32_t destination)
+{
+#ifdef CONFIG_NW_AIRDROP
+    const uint32_t base = pos & ~(CF_INFL_STREAM_SEGMENT - 1u);
+    if (s->history && base != (destination & ~(CF_INFL_STREAM_SEGMENT - 1u))) {
+        if (base != s->previous_segment) {
+            if (s->history->read(s->u, base & (CF_INFL_STREAM_WINDOW - 1u), s->history->previous)) return NULL;
+            s->previous_segment = base;
+        }
+        return s->history->previous + (pos - base);
+    }
+#else
+    (void)destination;
+#endif
+    return at(s, pos);
 }
 static HOT int emit_segment(cf_infl_t *s)
 {
 #ifdef CONFIG_NW_AIRDROP
-    const uint32_t span = 1u << s->seg_shift;
-    if (s->emit && (s->out_pos & (span - 1u)) == 0)
-        return s->emit(s->u, at(s, s->out_pos - span), span);
+    if (s->history && (s->out_pos & (CF_INFL_STREAM_SEGMENT - 1u)) == 0) {
+        const uint32_t base = s->out_pos - CF_INFL_STREAM_SEGMENT;
+        const uint8_t *data = s->history->output;
+        if (s->history->write(s->u, base & (CF_INFL_STREAM_WINDOW - 1u), data)) return -13;
+        return s->emit(s->u, data, CF_INFL_STREAM_SEGMENT);
+    }
 #endif
     (void)s;
     return 0;
@@ -159,7 +178,8 @@ static HOT int codes(cf_infl_t *s)
             if (run > droom) run = droom;
             if (run > sroom) run = sroom;
             uint8_t *d = at(s, dpos);
-            const uint8_t *sp = at(s, spos);
+            const uint8_t *sp = source(s, spos, dpos);
+            if (!sp) return -13;
             for (uint32_t i = 0; i < run; i++) d[i] = sp[i];
             dpos += run; spos += run; left -= run;
             s->out_pos = dpos;
@@ -249,7 +269,7 @@ int cf_inflate(cf_infl_t *s, int (*rd)(void *, uint32_t, uint8_t *, uint32_t), v
                uint8_t *const *seg, uint8_t seg_shift, uint32_t out_len)
 {
 #ifdef CONFIG_NW_AIRDROP
-    s->window_mask = UINT32_MAX;
+    s->history = NULL;
     s->emit = NULL;
 #endif
     const int e = inflate(s, rd, u, src_off, src_len, seg, seg_shift, out_len);
@@ -259,13 +279,14 @@ int cf_inflate(cf_infl_t *s, int (*rd)(void *, uint32_t, uint8_t *, uint32_t), v
 #ifdef CONFIG_NW_AIRDROP
 int cf_inflate_stream(cf_infl_t *s, int (*rd)(void *, uint32_t, uint8_t *, uint32_t),
                       int (*emit)(void *, const uint8_t *, uint32_t), void *u, uint32_t src_len,
-                      uint8_t *const *seg, uint8_t seg_shift, uint32_t out_max)
+                      cf_infl_history_t *history, uint32_t out_max)
 {
-    s->window_mask = 32767;
+    s->history = history;
+    s->previous_segment = UINT32_MAX;
     s->emit = emit;
-    const int e = inflate(s, rd, u, 0, src_len, seg, seg_shift, out_max);
-    const uint32_t tail = s->out_pos & ((1u << seg_shift) - 1u);
+    const int e = inflate(s, rd, u, 0, src_len, NULL, CF_INFL_STREAM_SHIFT, out_max);
+    const uint32_t tail = s->out_pos & (CF_INFL_STREAM_SEGMENT - 1u);
     if (e || tail == 0) return e;
-    return emit(u, at(s, s->out_pos - tail), tail);
+    return emit(u, history->output, tail);
 }
 #endif

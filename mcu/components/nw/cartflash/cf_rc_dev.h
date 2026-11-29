@@ -130,6 +130,7 @@ void     CfRc_LibSummary(char *json, size_t n, const char **caps);
 /* lane share1: Chromatic to Chromatic sharing (cf_share_dev.c) */
 int      CfRc_RamRegion(uint32_t base, uint32_t max);    /* the PSRAM writer (CfRc_RamBegin / Put) moves to another region */
 int      CfRc_ScratchRead(uint32_t off, uint8_t *b, uint32_t n);
+int      CfRc_ScratchWriteKib(uint32_t off, const uint8_t *b); /* aligned 1 KiB, DMA-capable source */
 int      CfRc_ScratchReadFast(uint32_t off, uint8_t *b, uint32_t n, uint32_t len);   /* timed windows: may be wrong now and then */
 void     CfRc_ScratchFastDone(void);
 int      CfRc_RamReadBegin(void);                      /* turn off the RAM cart before reading staged bytes */

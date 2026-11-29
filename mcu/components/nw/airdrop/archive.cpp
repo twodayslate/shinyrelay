@@ -4,6 +4,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <strings.h>
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 
 extern "C" {
 #include "cf_inflate.h"
@@ -11,7 +14,6 @@ extern "C" {
 
 namespace {
 
-constexpr size_t SegmentSize = 2048;
 constexpr uint32_t RecordSize = 128 * 1024;
 constexpr uint32_t StoredFlag = 0x80000000u;
 
@@ -113,14 +115,14 @@ struct Decoder {
     const AirDropArchiveIO &io;
     Cpio cpio;
     cf_infl_t *inflate = nullptr;
-    uint8_t *window[32768 / SegmentSize] = {};
+    cf_infl_history_t *history = nullptr;
     uint32_t a = 1;
     uint32_t b = 0;
 
     ~Decoder()
     {
         free(inflate);
-        for (auto *segment : window) free(segment);
+        free(history);
     }
 
     bool reserveWindow()
@@ -128,10 +130,14 @@ struct Decoder {
         if (inflate) return true;
         inflate = static_cast<cf_infl_t *>(malloc(sizeof *inflate));
         if (!inflate) return false;
-        for (auto &segment : window) {
-            segment = static_cast<uint8_t *>(malloc(SegmentSize));
-            if (!segment) return false;
-        }
+#ifdef ESP_PLATFORM
+        history = static_cast<cf_infl_history_t *>(heap_caps_malloc(sizeof *history, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+#else
+        history = static_cast<cf_infl_history_t *>(malloc(sizeof *history));
+#endif
+        if (!history) return false;
+        history->read = readWindow;
+        history->write = writeWindow;
         return true;
     }
 
@@ -149,6 +155,18 @@ struct Decoder {
     static int readDeflate(void *context, uint32_t, uint8_t *dst, uint32_t size)
     {
         return static_cast<Decoder *>(context)->readExact(dst, size) ? 0 : -1;
+    }
+
+    static int readWindow(void *context, uint32_t offset, uint8_t *data)
+    {
+        const auto &io = static_cast<Decoder *>(context)->io;
+        return io.readHistory(io.context, offset, data);
+    }
+
+    static int writeWindow(void *context, uint32_t offset, const uint8_t *data)
+    {
+        const auto &io = static_cast<Decoder *>(context)->io;
+        return io.writeHistory(io.context, offset, data);
     }
 
     static int emitDeflate(void *context, const uint8_t *data, uint32_t size)
@@ -197,7 +215,7 @@ AirDropArchiveResult AirDropReadArchive(const AirDropArchiveIO &io, uint32_t max
             decoder.a = 1;
             decoder.b = 0;
             if (cf_inflate_stream(decoder.inflate, Decoder::readDeflate, Decoder::emitDeflate,
-                                  &decoder, size - 6, decoder.window, 11, RecordSize) ||
+                                  &decoder, size - 6, decoder.history, RecordSize) ||
                 !decoder.readExact(buffer, 4) || be32(buffer) != ((decoder.b << 16) | decoder.a))
                 return Result::Invalid;
         }

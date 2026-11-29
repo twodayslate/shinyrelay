@@ -2,6 +2,7 @@
 CONFIG_NW_AIRDROP=y
 CONFIG_LWIP_IPV6=y
 CONFIG_MBEDTLS_TLS_SERVER_AND_CLIENT=y
+CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC=y
 # Share the heap with LVGL so its fixed 32 KiB pool does not exhaust DRAM at boot.
 CONFIG_LV_MEM_CUSTOM=y
 # Leave room for mbedTLS while the AWDL driver holds its receive buffers.

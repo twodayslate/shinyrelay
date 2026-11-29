@@ -2839,6 +2839,11 @@ int CfRc_RamRegion(uint32_t base, uint32_t max)
 /* lane share1: bytes [off, off + n) of PSRAM scratch (checked reads) */
 static int psram_read_any(uint32_t a, uint8_t *dst, uint32_t n);
 int CfRc_ScratchRead(uint32_t off, uint8_t *b, uint32_t n) { return (off + n > CF_RC_SCRATCH_SIZE) ? -1 : psram_read_any(CF_RC_SCRATCH_BASE + off, b, n); }
+int CfRc_ScratchWriteKib(uint32_t off, const uint8_t *b)
+{
+    if ((off & 1023u) || off >= CF_RC_SCRATCH_SIZE) return -1;
+    return OSD_QspiPsramWrite(CF_RC_SCRATCH_BASE + off, b);
+}
 /* lane share1: the same by timed window reads (no status wait; the caller's SGZ1 crc32s catch a stale window): len = the
    container's length (nothing past it is read ahead) */
 int CfRc_ScratchReadFast(uint32_t off, uint8_t *b, uint32_t n, uint32_t len)

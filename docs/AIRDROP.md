@@ -5,11 +5,14 @@ Press **B** to choose a destination, then press **A** to listen for two minutes.
 AirDrop uses a direct Wi-Fi link and works independently of the local network.
 In Finder on your Mac, share one `.gb` or `.gbc` file via AirDrop and look for
 **Chromatic**. Press **A** on the console to approve the pending request. An
-approved transfer can continue if the menu closes. Press **B** in the AirDrop
-menu to cancel before the transfer finishes receiving. The equivalent serial
-console commands are `airdrop start [auto|device|sd|play]`, `airdrop accept`,
-`airdrop status`, and `airdrop stop`. While the receiver is listening, `airdrop status` reports
-whether it has synchronized with nearby peers and is replying to discovery queries.
+approved transfer can continue if the menu closes. The console shows **Waiting
+for ROM** until the sender starts its upload, then shows a percentage once it
+knows the ROM size. If the transfer fails, the console shows the receive error.
+Press **B** in the AirDrop menu to cancel before the transfer finishes receiving.
+The equivalent serial console commands are `airdrop start [auto|device|sd|play]`,
+`airdrop accept`, `airdrop status`, and `airdrop stop`. While the receiver is
+listening, `airdrop status` reports whether it has synchronized with nearby
+peers and is replying to discovery queries.
 
 - **Auto** (default) saves the ROM in the Chromatic's game library. It uses the
   SD card if the console library is unavailable or the ROM will not fit.
@@ -23,8 +26,9 @@ save the ROM, check the result on the Chromatic. The sender's completion
 indicates that the ROM arrived. The console shows the result of saving it.
 
 The receiver accepts one ROM from a DvZip-compressed or stored CPIO archive.
-It stages the game in the FPGA's RAM and finishes saving after releasing the
-radio. Stop an existing RAM game before listening. This requires the full Shiny
+It uses the FPGA's scratch RAM for decompression history and stages the game
+in a separate FPGA RAM region. It finishes saving after releasing the radio.
+Stop an existing RAM game before listening. This requires the full Shiny
 Relay FPGA design with version 18.30 or later. The wireless link is paused
 while the receiver owns the radio.
 

@@ -14,6 +14,7 @@ typedef enum {
     AirDropComplete,
     AirDropFailed,
     AirDropSaveFailed,
+    AirDropApproved,
 } AirDropState;
 
 typedef enum {
@@ -27,6 +28,7 @@ typedef enum {
 AirDropState NwAirDrop_State(void);
 AirDropDestination NwAirDrop_Destination(void);
 const char *NwAirDrop_ResultText(void);
+int NwAirDrop_Progress(void);
 int NwAirDrop_Active(void);
 int NwAirDrop_Start(AirDropDestination destination);
 void NwAirDrop_Approve(void);
