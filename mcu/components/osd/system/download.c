@@ -276,11 +276,12 @@ OSD_Result_t AirDrop_Draw(void *arg)
     };
     const bool canStart = AirDropCanStart(state);
     const AirDropDestination choice = canStart ? (AirDropDestination)_Ctx.AirDropChoice : NwAirDrop_Destination();
+    const bool checkingRom = state == AirDropSaving && choice == AirDropCartridge;
     const char *detail = NULL;
     char progress[kTextLen];
     if (state == AirDropListening) detail = "FROM  THE  SHARE  SHEET";
     else if (state == AirDropApproved) detail = "APPROVED  ON  CHROMATIC";
-    else if (state == AirDropReceiving || state == AirDropWritingCartridge) {
+    else if (state == AirDropReceiving || state == AirDropWritingCartridge || checkingRom) {
         const int percent = NwAirDrop_Progress();
         if (percent >= 0) {
             snprintf(progress, sizeof progress, "%d%%", percent);
@@ -291,7 +292,7 @@ OSD_Result_t AirDrop_Draw(void *arg)
     else if (state == AirDropComplete || state == AirDropFailed || state == AirDropSaveFailed)
         detail = NwAirDrop_ResultText();
     else if (state == AirDropIdle && choice == AirDropAuto) detail = "CHROMATIC, THEN SD";
-    const char *R[kRows] = { "AIRDROP", message[state],
+    const char *R[kRows] = { "AIRDROP", checkingRom ? "VERIFYING  ROM..." : message[state],
         detail, choices[choice], state == AirDropConfirmCartridge ? "REPLACES  THE  GAME" : NULL,
         canStart ? "A:  LISTEN" : state == AirDropPending ? "A:  ACCEPT" : state == AirDropConfirmCartridge ? "A:  OVERWRITE" : NULL,
         canStart ? "B:  CHANGE  DESTINATION" : state == AirDropSaving || state == AirDropWritingCartridge ? NULL : "B:  CANCEL" };

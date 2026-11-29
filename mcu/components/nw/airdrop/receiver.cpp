@@ -624,7 +624,7 @@ struct Receiver {
             // Reserve the DMA write and readback buffers before the sender
             // can queue a full TLS record with the upload.
             ramHeld = true;
-            const int staging = CfRc_RamBeginWithReadback();
+            const int staging = CfRc_RamBeginWithReadback(!toCartridge());
             if (staging) {
                 printf("airdrop: could not prepare ROM staging (%d)\n", staging);
                 receiveError = staging == -2 ? "RECEIVER OUT OF MEMORY" : "GAME STORAGE BUSY";
@@ -848,6 +848,23 @@ struct Receiver {
     }
 };
 
+bool verifyStagedCartridge(const AirDropGame &game)
+{
+    if (CfRc_RamReadBegin()) return false;
+    cf_sha256_t hash;
+    cf_sha256_init(&hash);
+    uint8_t block[1024];
+    for (uint32_t off = 0; off < game.size; off += sizeof block) {
+        const uint32_t bytes = std::min<uint32_t>(sizeof block, game.size - off);
+        if (CfRc_PsramRead(CF_RC_ROM_BASE + off, block, bytes)) return false;
+        cf_sha256_update(&hash, block, bytes);
+        cartridgeProgress = (100u * (off + bytes)) / game.size;
+    }
+    uint8_t sha[32];
+    cf_sha256_final(&hash, sha);
+    return memcmp(sha, game.sha, sizeof sha) == 0;
+}
+
 AirDropSaveResult saveToCartridge(const AirDropGame &game)
 {
     using Result = AirDropSaveResult;
@@ -856,8 +873,16 @@ AirDropSaveResult saveToCartridge(const AirDropGame &game)
         CfRc_RamRelease();
         return Result::Failed;
     }
+    // Check every byte after closing the wireless session and before asking
+    // the owner to replace the game. Uploads only sample the PSRAM readback.
+    if (!verifyStagedCartridge(game)) {
+        saveError = "STAGED ROM CHECK FAILED";
+        CfRc_RamRelease();
+        return Result::Failed;
+    }
     const int64_t deadline = esp_timer_get_time() + 60 * Second;
     snprintf(cartridgeTitle, sizeof cartridgeTitle, "%s", game.title);
+    cartridgeProgress = 0;
     state = AirDropConfirmCartridge;
     while (!stop && state == AirDropConfirmCartridge && esp_timer_get_time() < deadline)
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -1000,7 +1025,8 @@ AirDropDestination NwAirDrop_Destination(void) { return destination; }
 
 int NwAirDrop_Progress(void)
 {
-    if (state == AirDropWritingCartridge) return cartridgeProgress;
+    const auto current = state.load();
+    if (current == AirDropWritingCartridge || (current == AirDropSaving && toCartridge())) return cartridgeProgress;
     const auto total = expectedBytes.load();
     return total ? int(100 * std::min(receivedBytes.load(), total) / total) : -1;
 }
@@ -1045,7 +1071,7 @@ int NwAirDrop_Start(AirDropDestination target)
     auto previous = state.load();
     if (target < AirDropAuto || target >= AirDropDestinationCount || activeState(previous)) return 1;
     if (target == AirDropCartridge && !NwAirDrop_CartridgeSupported()) {
-        puts("airdrop: DevDay flash profile is not hardware verified");
+        puts("airdrop: DevDay flash profile is unavailable");
         return 1;
     }
     if (!state.compare_exchange_strong(previous, AirDropStarting)) return 1;

@@ -188,6 +188,8 @@ typedef struct {
        NOT included) as the source received them, 1 = known; the cart write compares it with the
        staged bytes it read (a staging area that does not hold what came: the job stops, void) */
     int  (*img_blk_crc)(void *u, uint32_t off, uint32_t n, uint32_t *crc);
+    int  (*devday_tested)(void *u);       /* this console passed the on-device ISSI write test */
+    int  (*devday_record_test)(void *u);  /* persist the result, 0 on success */
 } cf_host_t;
 
 typedef struct {
@@ -318,6 +320,8 @@ typedef struct cf_esp {
     uint8_t      want_cycle_after;  /* a silent writer was dropped: power-cycle the cart once the FPGA is back to normal */
     uint16_t     s_want16;          /* fast verify: the CRC16 the bank being checked must have */
     uint8_t      s_probed;          /* the data channel was proven (the image's first bytes arrived) before the first erase */
+    uint8_t      s_devday_tested;
+    uint32_t     s_devday_min;       /* first sector outside the original ROM */
     uint32_t     s_entry;           /* SP_BLK0: pos + 1 of the piece that holds the entry point (0x100), written after all others */
     struct { uint32_t h[8]; uint64_t bytes; uint8_t buf[64]; uint32_t fill; } s_sha;
     struct cf_xs *xs;               /* cartspeed1: the express stream (cf_esp.c "EXPRESS"): heap, only for a job that uses it */

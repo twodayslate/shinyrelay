@@ -14,6 +14,7 @@ one() {
     if "$@" > "$T/$name.log" 2>&1; then pass=$((pass + 1)); r=PASS; else fail=$((fail + 1)); failed="$failed $name"; r=FAIL; fi
     printf "%-16s %s  %s\n" "$name" "$r" "$(grep -o 'stats: [0-9.]* s emulated' "$T/$name.log" | head -1)"
 }
+one devday_airdrop ./cf_devday_test
 for s in install loss cut_backup cut_erase cut_header cut_program verify_fail wrong_chip gated unverified \
          bad_image other_cart esp_reboot header_mapper roundtrip ram_partial \
          selftest rt_tetris hw_sequence no_engine erase_timeout \

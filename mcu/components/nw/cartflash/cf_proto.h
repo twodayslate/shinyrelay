@@ -132,6 +132,8 @@
                                  idle; at most the one test bit was written. Not CF_D_FAILED (4), which means the cart is in flux */
 #define CF_D_LOCKED    13u   /* 1.0.2: the chip's write-protected boot block (SST39VF1681: the BOTTOM 64 KiB, WP# low) did not take
                                  the one-bit test write before the first erase: refused, nothing erased, the cart as it was */
+#define CF_D_DEVDAY_NO_SPARE 15u /* no erased sector beyond the existing game for the first-use test */
+#define CF_D_DEVDAY_TEST     16u /* the first-use test failed before any existing game sector was erased */
 /* HELLO result byte 1 flags */
 #define CF_HF_CGB    0x01u
 #define CF_HF_ENGINE 0x02u   /* the cart bus engine answers at FF60 (fpga cartflash1-engine) */

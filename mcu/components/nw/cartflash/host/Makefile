@@ -9,7 +9,7 @@ SAMEBOY ?= ../../../../../third_party/SameBoy
 INC = -I$(CF) -I$(NW) -I$(TOOLS) -I$(SAMEBOY)/build/include/sameboy -I$(SAMEBOY)
 SRC = cf_sim.c cf_cart.c $(CF)/cf_esp.c $(CF)/cf_sha256.c $(CF)/cf_usb.c $(CF)/cf_chips.c $(NW)/nw_esp.c $(TOOLS)/nw_fpga_model.c
 
-all: sm83 cf_sim cf_fetch_test cf_install_test cf_ctr_test cf_wire_check cf_bps_test cf_ota_test cf_fwdone_test cf_fota_test cf_sgz_test cf_sgz_test_unit cf_lib_test cf_rc_win_test cf_keep_test cf_pack_test cf_share_test cf_hdr_test cf_pad_test cf_zc_test cf_sleep_test cf_sup_test cf_gen_test
+all: sm83 cf_sim cf_fetch_test cf_install_test cf_ctr_test cf_wire_check cf_bps_test cf_ota_test cf_fwdone_test cf_fota_test cf_sgz_test cf_sgz_test_unit cf_lib_test cf_rc_win_test cf_keep_test cf_pack_test cf_share_test cf_hdr_test cf_pad_test cf_zc_test cf_sleep_test cf_sup_test cf_gen_test cf_devday_test
 
 sm83:
 	sh ../sm83/make_sm83.sh
@@ -100,3 +100,7 @@ cf_share_test: cf_share_test.c $(CF)/cf_share.c $(CF)/cf_share.h $(CF)/cf_esp.c
 # lane cartbak1: the ordinary cartridge's mapper / size rules (cf_gen_map)
 cf_gen_test: cf_gen_test.c $(CF)/cf_esp.c $(CF)/cf_esp.h
 	$(CC) $(CFLAGS) -DNW_CARTFLASH $(INC) -o $@ cf_gen_test.c $(CF)/cf_esp.c $(CF)/cf_sha256.c $(CF)/cf_chips.c $(NW)/nw_esp.c
+
+# The DevDay AirDrop writer on an in-memory flash model.
+cf_devday_test: cf_devday_test.c $(CF)/cf_esp.c $(CF)/*.h $(CF)/cf_chips.c
+	$(CC) $(CFLAGS) -DNW_CARTFLASH $(INC) -o $@ cf_devday_test.c $(CF)/cf_sha256.c $(CF)/cf_chips.c $(NW)/nw_esp.c

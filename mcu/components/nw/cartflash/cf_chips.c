@@ -9,7 +9,8 @@
  *
  * verified = 1 only for an ID read from a real cart (SST39VF1682 BF C9, unit 1, 2026-10-10);
  * bottom_test = 1 (1.0.2: SST39VF1681) is allowed behind the bottom-block write test;
- * every other entry refuses writes unless the job runs with allow_unverified (simulation).
+ * DevDay AirDrop qualifies the ISSI profile in a blank sector. The other unverified entries
+ * refuse writes unless the job runs with allow_unverified (simulation).
  */
 #include "cf_esp.h"
 

@@ -9,7 +9,7 @@ approved transfer can continue if the menu closes. The console shows **Waiting
 for ROM** until the sender starts its upload, then shows a percentage once it
 knows the ROM size. If the transfer fails, the console shows the receive error.
 Press **B** in the AirDrop menu to cancel before the transfer finishes receiving.
-The equivalent serial console commands are `airdrop start [auto|device|sd|play]`,
+The equivalent serial console commands are `airdrop start [auto|device|sd|play|cart]`,
 `airdrop accept`, `airdrop status`, and `airdrop stop`. While the receiver is
 listening, `airdrop status` reports whether it has synchronized with nearby
 peers and is replying to discovery queries.
@@ -20,13 +20,19 @@ peers and is replying to discovery queries.
 - **SD card** saves to `/GAMES` using the received filename, with a suffix
   added when the name is already taken.
 - **Play now** launches the ROM from RAM for the current play session.
-- **Cartridge** is reserved for the DevDay cartridge. This destination stays
-  hidden until the ISSI IS29GL032 profile is verified on hardware. The console
-  receives the entire ROM before asking you to overwrite the cartridge. It
-  checks the flash ID and erase geometry, then programs the ROM in 1 KiB
-  chunks from FPGA RAM. It leaves the cartridge's save RAM alone and verifies
-  the written ROM before reporting success. After an interrupted cartridge
-  write, send the same ROM again to resume.
+- **Cartridge** installs to the OpenAI DevDay cartridge with the supported
+  4 MiB ISSI IS29GL032 flash. With this firmware running, the ROM transfer
+  and cartridge install require neither a USB cable nor an SD card. Select
+  **Cartridge** before listening. The console receives and checks the entire
+  ROM before showing **OVERWRITE CARTRIDGE?**. Press **A** on that screen to
+  replace the game, or **B** to cancel.
+
+  The console checks the flash ID, command set, and erase geometry before
+  writing. On the first install, it verifies that a blank sector outside the
+  current ROM can be programmed and erased. If none is available, it stops
+  before modifying the current ROM. It then programs the game in 1 KiB
+  chunks, retains cartridge save RAM, and verifies the ROM before reporting
+  success. After an interrupted write, send the same ROM to resume.
 
 Games saved to the internal library or SD card appear under **System → Games**.
 If a selected destination cannot save the ROM, check the result on the

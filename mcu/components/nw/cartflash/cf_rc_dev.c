@@ -2778,10 +2778,12 @@ int CfRc_RamBegin(void)
     return 0;
 }
 #if CONFIG_NW_AIRDROP
-int CfRc_RamBeginWithReadback(void)
+int CfRc_RamBeginWithReadback(int check_every_block)
 {
     if (!buf_ok()) return -2;
-    return CfRc_RamBegin();
+    const int rc = CfRc_RamBegin();
+    if (!rc) _CarryAll = check_every_block;
+    return rc;
 }
 #endif
 static int carry_out(void)

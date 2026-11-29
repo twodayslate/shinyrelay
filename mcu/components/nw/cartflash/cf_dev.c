@@ -228,6 +228,34 @@ static int jr_save(void *u, const cf_journal_t *j)
     return e == ESP_OK ? 0 : -1;
 }
 
+#if CONFIG_NW_AIRDROP
+/* The versioned key is specific to this profile and test procedure. Keep the
+   chip table's independent verification flag unchanged. */
+static const char _DevDayTestKey[] = "airdevday1";
+
+static int devday_tested(void *u)
+{
+    (void)u;
+    nvs_handle_t h;
+    if (nvs_open("cf", NVS_READONLY, &h) != ESP_OK) return 0;
+    uint8_t value = 0;
+    const esp_err_t e = nvs_get_u8(h, _DevDayTestKey, &value);
+    nvs_close(h);
+    return e == ESP_OK && value == 1;
+}
+
+static int devday_record_test(void *u)
+{
+    (void)u;
+    nvs_handle_t h;
+    if (nvs_open("cf", NVS_READWRITE, &h) != ESP_OK) return -1;
+    esp_err_t e = nvs_set_u8(h, _DevDayTestKey, 1);
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e == ESP_OK ? 0 : -1;
+}
+#endif
+
 /* the same packet as cwl_esp.c FpgaSend (UART address 0x10, link commands) */
 static void fpga_link(uint8_t cmd, uint8_t byte)
 {
@@ -4451,13 +4479,13 @@ static int jobs_idle(void) { return !_Cf.armed && !_Cf.done_pending && !_StageEr
 int CfDev_AirDropCartSupported(void)
 {
     const cf_chip_t *chip = cf_chip_devday();
-    return chip && chip->verified && chip->size == CF_RC_ROM_MAX && chip->geometry_from_cfi;
+    return chip && chip->size == CF_RC_ROM_MAX && chip->geometry_from_cfi;
 }
 
 const char *CfDev_AirDropCartWrite(uint32_t size, uint32_t crc, const uint8_t sha[32],
                                   const char *title, void (*pct)(int))
 {
-    if (!CfDev_AirDropCartSupported()) return "DEVDAY FLASH UNVERIFIED";
+    if (!CfDev_AirDropCartSupported()) return "NO DEVDAY FLASH PROFILE";
     if (!fpga_can_play() || !wifi_fpga_ok() || !jobs_idle() || _Cf.probe_armed) return "CHROMATIC IS BUSY";
     if (!CfRc_CartIn()) return "INSERT DEVDAY CARTRIDGE";
     if (!CfDev_PowerOk()) return "BATTERY TOO LOW";
@@ -4496,8 +4524,14 @@ const char *CfDev_AirDropCartWrite(uint32_t size, uint32_t crc, const uint8_t sh
     }
     atomic_store(&_AirCart, NULL);
     if (!armed) return "CARTRIDGE WRITE REFUSED";
-    return _Cf.st.result == CF_D_OK ? NULL : _Cf.st.result == CF_D_WRONG_CHIP ? "WRONG CARTRIDGE OR FLASH ID" :
-           "CARTRIDGE WRITE FAILED";
+    switch (_Cf.st.result) {
+    case CF_D_OK: return NULL;
+    case CF_D_WRONG_CHIP: return "WRONG CARTRIDGE OR FLASH ID";
+    case CF_D_LOCKED: return "CARTRIDGE IS WRITE PROTECTED";
+    case CF_D_DEVDAY_NO_SPARE: return "NO BLANK SECTOR FOR FLASH TEST";
+    case CF_D_DEVDAY_TEST: return "DEVDAY FLASH TEST FAILED";
+    default: return "CARTRIDGE WRITE FAILED";
+    }
 }
 #endif
 
@@ -5522,6 +5556,9 @@ void CfDev_Init(void)
         .overlay_hold = overlay_hold, .overlay_state = overlay_state,
         .xs_avail = xs_avail, .xs_send = xs_send, .xs_ring = xs_ring,
         .img_avail = img_avail, .img_gate = img_gate, .fpga_ver = fpga_ver, .img_blk_crc = img_blk_crc,
+#if CONFIG_NW_AIRDROP
+        .devday_tested = devday_tested, .devday_record_test = devday_record_test,
+#endif
     };
     cf_esp_init(&_Cf, &h);
 #ifdef CONFIG_NW_CARTFLASH_WIFI

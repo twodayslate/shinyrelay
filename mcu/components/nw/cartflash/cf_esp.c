@@ -197,11 +197,11 @@ static void logf_(cf_esp_t *c, const char *fmt, ...)
     c->h.log(c->h.user, b);
 }
 
-static void jr_save(cf_esp_t *c)
+static int jr_save(cf_esp_t *c)
 {
     c->j.magic = CF_JOURNAL_MAGIC;
     c->j.crc = cf_crc32(0, (const uint8_t *)&c->j, (uint32_t)offsetof(cf_journal_t, crc));
-    if (c->h.jr_save) c->h.jr_save(c->h.user, &c->j);
+    return c->h.jr_save ? c->h.jr_save(c->h.user, &c->j) : -1;
 }
 
 static void jr_load(cf_esp_t *c)
@@ -611,13 +611,17 @@ static void selftest_next(cf_esp_t *c);
  * A cut or a failed check leaves the journal pending: the same image resumes, another is refused
  * until this one is cancelled. */
 enum { SP_TOP, SP_ERASE0, SP_BLOCKS, SP_TAIL, SP_HASH0, SP_HASHCART, SP_RAMCLR, SP_BLK0, SP_BLK0CHK,
-       SP_WPTEST /* 1.0.2: the bottom block's write test, between the channel check and the erase of block 0 */ };
+       SP_WPTEST /* 1.0.2: the bottom block's write test, between the channel check and the erase of block 0 */,
+       SP_DEVDAY_TEST };
+enum { DD_FIND_BLANK, DD_PROGRAM, DD_READ, DD_RESTORE, DD_VERIFY_BLANK };
+#define CF_DEVDAY_SECTOR 0x10000u
 #define CF_STREAM_WAIT_MS 300000u      /* the source silent this long: pause (resume later) */
 
 static uint32_t strm_writable(const cf_esp_t *c) { return c->chip->size - c->chip->protect_top; }
 static void strm_wait(cf_esp_t *c) { memset(&c->last, 0, sizeof c->last); c->last.cmd = CF_C_WAIT; }
 static int src_gate(cf_esp_t *c);
 static void stream_next(cf_esp_t *c);
+static uint8_t st_pattern(uint32_t i);
 
 /* The second look at the FPGA's overlay state, before a job starts changing the cart from a
    computer's data (USB restore of the ROM or the save). 1 = go; 0 = not yet (the writer was
@@ -658,6 +662,7 @@ static void begin_stream(cf_esp_t *c)
     c->ph = CF_PH_STREAM;
     c->s_have = 0; c->s_wait_t0 = 0; c->retry = 0; c->step = 0; c->pos = 0;
     c->s_probed = c->resume ? 1 : 0;      /* a resumed write has no first block already: nothing left to protect */
+    c->s_devday_tested = c->j.strm_src != CF_SRC_AIRDROP || c->h.devday_tested(c->h.user);
     c->sp = size > strm_writable(c) ? SP_TOP : SP_ERASE0;
     free(c->xs); c->xs = NULL;
     /* cartspeed1: a staged image on an FPGA with the express stream goes the express way */
@@ -724,6 +729,27 @@ static int strm_crc_bank(cf_esp_t *c, uint32_t end)
     return 1;
 }
 
+/* The first attended install exercises the real flash in an already-blank
+   sector beyond the current ROM. Never erase a game sector to qualify it. */
+static int devday_begin_test(cf_esp_t *c)
+{
+    cf_gen_t current;
+    c->s_devday_min = CF_DEVDAY_SECTOR;  /* always exclude the boot sector */
+    if (cf_gen_map(c->hdr, &current) == 0) {
+        if (current.rom > c->chip->size) return 0;
+        if (current.rom > CF_DEVDAY_SECTOR)
+            c->s_devday_min = (current.rom + CF_DEVDAY_SECTOR - 1) & ~(CF_DEVDAY_SECTOR - 1);
+    } else if (!all_ff(c->hdr, sizeof c->hdr)) return 0;
+    c->st_blk = c->chip->size - CF_DEVDAY_SECTOR;
+    if (c->st_blk < c->s_devday_min) return 0;
+    c->sp = SP_DEVDAY_TEST;
+    c->step = DD_FIND_BLANK;
+    c->pos = c->st_blk;
+    c->piece_mismatch = 0;
+    status(c, "CHECKING DEVDAY FLASH", 0, c->s_wr_end);
+    return 1;
+}
+
 static void xs_next(cf_esp_t *c);
 static void xs_begin(cf_esp_t *c);
 static void stream_next(cf_esp_t *c)
@@ -752,16 +778,45 @@ static void stream_next(cf_esp_t *c)
                 c->s_probed = 1; c->pos = 0;
                 logf_(c, "cf: stream: the first %u bytes arrived: the channel works, the write starts", (unsigned)pe);
             }
+            if (c->step == 0 && !c->s_devday_tested) {
+                if (devday_begin_test(c)) continue;
+                finish(c, CF_D_DEVDAY_NO_SPARE);
+                return;
+            }
             if (c->step == 0 && wp_needed(c)) { wp_begin(c); c->sp = SP_WPTEST; continue; }
             if (c->step == 0 && c->xs && c->xs->on) { c->sp = SP_BLOCKS; c->pos = 0; xs_begin(c); xs_next(c); return; }
             if (c->step == 0) {
+                if (c->j.strm_src == CF_SRC_AIRDROP && !c->h.power_ok(c->h.user)) {
+                    finish(c, CF_D_ABORTED);
+                    return;
+                }
+                const uint8_t previous_phase = c->j.phase;
                 c->j.phase = CF_PH_WRITE;                /* from here the cart is in flux */
-                jr_save(c);
+                if (jr_save(c) && c->j.strm_src == CF_SRC_AIRDROP) {
+                    c->j.phase = previous_phase;
+                    logf_(c, "cf: AirDrop: cannot save the recovery journal before erase");
+                    finish(c, CF_D_ABORTED);
+                    return;
+                }
                 cmd_flash(c, CF_C_ERASE, 0, 0); c->n_erase++;
                 return;
             }
             if (c->pos >= sz) { c->sp = SP_BLOCKS; c->s_blk = 1; c->step = 0; c->pos = 0; c->retry = 0; continue; }
             cmd_flash(c, CF_C_BLANK, c->pos, chunk_in_bank(c->pos, sz, BANK));
+            return;
+        case SP_DEVDAY_TEST:
+            if (c->step == DD_PROGRAM) {
+                if (!c->h.power_ok(c->h.user)) { finish(c, CF_D_ABORTED); return; }
+                cmd_flash(c, CF_C_PROGRAM, c->st_blk, 1);
+                c->last.src = 4;   /* first byte of the existing flash test pattern */
+            } else if (c->step == DD_READ) {
+                cmd_flash(c, CF_C_READ, c->st_blk, 1);
+            } else if (c->step == DD_RESTORE) {
+                cmd_flash(c, CF_C_ERASE, c->st_blk, 0);
+                c->n_erase++;
+            } else {
+                cmd_flash(c, CF_C_BLANK, c->pos, BANK);
+            }
             return;
         case SP_BLOCKS: {
             if (c->s_blk >= c->s_nblk) { c->sp = SP_TAIL; c->step = 0; c->pos = 0; continue; }
@@ -1531,6 +1586,56 @@ static void stream_result(cf_esp_t *c, uint8_t res, const uint8_t *r, uint16_t n
     const uint8_t cmd = c->last.cmd;
     if (cmd == CF_C_WAIT) { stream_next(c); return; }
     switch (c->sp) {
+    case SP_DEVDAY_TEST:
+        switch (c->step) {
+        case DD_FIND_BLANK:
+            if (res == CF_R_MISMATCH && c->st_blk > c->s_devday_min) {
+                c->st_blk -= CF_DEVDAY_SECTOR;
+                c->pos = c->st_blk;
+                break;
+            }
+            if (res != CF_R_OK) {
+                finish(c, res == CF_R_MISMATCH ? CF_D_DEVDAY_NO_SPARE : CF_D_DEVDAY_TEST);
+                return;
+            }
+            c->pos += c->last.len;
+            if (c->pos == c->st_blk + CF_DEVDAY_SECTOR) {
+                c->step = DD_PROGRAM;
+                logf_(c, "cf: DevDay write test in blank sector %06x", (unsigned)c->st_blk);
+            }
+            break;
+        case DD_PROGRAM:
+            c->piece_mismatch = res != CF_R_OK;
+            if (!c->piece_mismatch) c->n_program_bytes++;
+            c->step = DD_READ;
+            break;
+        case DD_READ:
+            if (res != CF_R_OK || n != 1 || r[0] == 0xFF) {
+                finish(c, CF_D_DEVDAY_TEST);
+                return;
+            }
+            if (r[0] != st_pattern(0)) c->piece_mismatch = 1;
+            c->step = DD_RESTORE;
+            break;
+        case DD_RESTORE:
+            if (res != CF_R_OK) { finish(c, CF_D_DEVDAY_TEST); return; }
+            c->step = DD_VERIFY_BLANK;
+            c->pos = c->st_blk;
+            break;
+        case DD_VERIFY_BLANK:
+            if (res != CF_R_OK || c->piece_mismatch) { finish(c, CF_D_DEVDAY_TEST); return; }
+            c->pos += c->last.len;
+            if (c->pos == c->st_blk + CF_DEVDAY_SECTOR) {
+                if (c->h.devday_record_test(c->h.user)) { finish(c, CF_D_ABORTED); return; }
+                logf_(c, "cf: DevDay flash passed the write, read, erase and blank checks");
+                c->s_devday_tested = 1;
+                c->sp = SP_ERASE0;
+                c->step = 0;
+                c->pos = 0;
+            }
+            break;
+        }
+        break;
     case SP_WPTEST:
         if (wp_result(c, res, r, n) < 0) return;
         break;
@@ -2051,6 +2156,10 @@ static void on_id(cf_esp_t *c, uint8_t res, const uint8_t *r, uint16_t n)
         finish(c, CF_D_FAILED);
         return;
     }
+    if (airdrop && res != CF_R_OK) {
+        finish(c, CF_D_WRONG_CHIP);
+        return;
+    }
     if (!c->chip) {
         const cf_chip_t *k = cf_chip_match(r);
         logf_(c, "cf: ID (cmdset %u): %02x %02x %02x %02x -> %s", c->last.cmdset, r[0], r[1], r[2], r[3],
@@ -2061,12 +2170,17 @@ static void on_id(cf_esp_t *c, uint8_t res, const uint8_t *r, uint16_t n)
             return;
         }
         if (k->cmdset != c->last.cmdset) { finish(c, CF_D_WRONG_CHIP); return; }
-        if (airdrop && (k != cf_chip_devday() || !k->verified || !k->geometry_from_cfi)) {
-            logf_(c, "cf: AirDrop requires a verified DevDay cartridge");
+        if (airdrop && (k != cf_chip_devday() || !k->geometry_from_cfi)) {
+            logf_(c, "cf: AirDrop requires the DevDay flash profile");
             finish(c, CF_D_WRONG_CHIP);
             return;
         }
-        if (!k->verified && !k->bottom_test && !c->opt.allow_unverified) {
+        if (airdrop && r[4] != 0) {
+            logf_(c, "cf: DevDay boot sector reports software protection or an unreadable status");
+            finish(c, CF_D_LOCKED);
+            return;
+        }
+        if (!airdrop && !k->verified && !k->bottom_test && !c->opt.allow_unverified) {
             logf_(c, "cf: %s is not verified on a real cart yet: refused", k->part);
             finish(c, CF_D_WRONG_CHIP);
             return;
@@ -2088,8 +2202,11 @@ static void on_id(cf_esp_t *c, uint8_t res, const uint8_t *r, uint16_t n)
             finish(c, CF_D_WRONG_CHIP);
             return;
         }
-        if (airdrop && (nr != 1 || r2[0].size != 0x10000u || r2[0].count != 64)) {
-            logf_(c, "cf: unexpected DevDay CFI erase geometry: refused");
+        const uint8_t *cfi = r + 16;
+        const unsigned step = cfi[0x10] == 'Q' && cfi[0x11] == 'R' && cfi[0x12] == 'Y' ? 1 : 2;
+        if (airdrop && (nr != 1 || r2[0].size != CF_DEVDAY_SECTOR || r2[0].count != 64 ||
+                        cfi[0x13 * step] != 2 || cfi[0x14 * step] != 0)) {
+            logf_(c, "cf: unexpected DevDay CFI algorithm or erase geometry: refused");
             finish(c, CF_D_WRONG_CHIP);
             return;
         }
@@ -2700,7 +2817,8 @@ int cf_esp_arm(cf_esp_t *c, const cf_job_t *job)
     const int airdrop_job = c->j.job == CF_JOB_STREAM && c->j.strm_src == CF_SRC_AIRDROP;
     if ((c->armed || c->done_pending || c->probe_armed) && (airdrop || airdrop_job)) return CF_D_ABORTED;
     if (airdrop && (!job->strm_have_sha || job->allow_unverified || job->gen ||
-                    job->ram_clear || job->gb_timed || job->strm_size > 0x400000u)) return CF_D_BAD_IMAGE;
+                    job->ram_clear || job->gb_timed || job->strm_size > 0x400000u ||
+                    !c->h.devday_tested || !c->h.devday_record_test || !c->h.jr_save)) return CF_D_BAD_IMAGE;
     if (job->job == CF_JOB_RESTORE && !c->j.bak_ok) return CF_D_NO_BACKUP;
     if (job->job == CF_JOB_INSTALL && !c->h.img_size) return CF_D_BAD_IMAGE;
     if (cf_esp_pending(c, NULL, NULL) && job->job == CF_JOB_BACKUP) return CF_D_ABORTED;   /* resume or restore first */
