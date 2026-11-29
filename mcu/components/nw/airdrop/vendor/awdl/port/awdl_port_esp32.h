@@ -105,6 +105,8 @@ int32_t  awdl_tx_now_last_err(void);
  * Fired from the cadence task, inside a window it has already decided to transmit in, so
  * awdl_tx_ip6_now() is legal for the duration of the call. */
 int awdl_set_announce_cb(void (*fn)(void *ctx), void *ctx);
+/* Run once after the next scheduled MIF. The callback may request another MIF. */
+void awdl_on_next_mif(void (*fn)(void));
 
 /* The only diagnostic call legal from the frame path: a memcpy into a drop-counted ring,
  * read back later by awdl_diag_read_line(). A header with a null payload is a plain

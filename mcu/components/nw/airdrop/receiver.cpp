@@ -43,6 +43,7 @@ int CfDev_ShareOthersBusy(void);
 }
 
 void AirDropStartDiscovery(const AwdlIdentity &identity);
+void AirDropStopDiscovery();
 
 namespace {
 
@@ -750,6 +751,7 @@ struct Receiver {
         const int64_t end = esp_timer_get_time() + 120 * Second;
         listenForSenders(listener, end);
         close(listener);
+        AirDropStopDiscovery();
         return game.size != 0;
     }
 };

@@ -1,7 +1,11 @@
 // Adapted from ESP32Drop under the 0BSD license in vendor/LICENSE-ESP32Drop.
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "vendor/awdl/port/awdl_port_esp32.h"
 #include "vendor/protocol/ad_dnssd.h"
 #include "vendor/protocol/ad_service.h"
@@ -11,6 +15,14 @@ AwdlIdentity g_id;
 uint8_t reply[AWDL_TX_HEADROOM + 1280];
 size_t replyLength;
 AdDnssdOwn own;
+constexpr size_t MaxQueriers = 8;
+uint8_t queriers[MaxQueriers][6];
+size_t querierCount, nextQuerier;
+std::atomic_bool stopping, replying;
+size_t nextGoodbye, goodbyesLeft;
+std::atomic_bool goodbyeDone;
+std::atomic<unsigned> goodbyesSent;
+
 static uint8_t *put_dnsname(uint8_t *p, const char *name) {
   while (*name) {
     const char *dot = strchr(name, '.');
@@ -38,7 +50,12 @@ static uint16_t udp6_checksum(const uint8_t *src, const uint8_t *dst,
   return ck ? ck : 0xffff;
 }
 
-static int build_mdns_msg(uint8_t *d) {
+static void put_ttl(uint8_t *&p, uint16_t ttl) {
+  *p++ = 0; *p++ = 0;
+  *p++ = ttl >> 8; *p++ = ttl & 0xff;
+}
+
+static int build_mdns_msg(uint8_t *d, bool goodbye) {
   uint8_t *p = d;
   *p++ = 0; *p++ = 0;
   *p++ = 0x84; *p++ = 0x00;
@@ -54,13 +71,13 @@ static int build_mdns_msg(uint8_t *d) {
 
   p = put_dnsname(p, "_airdrop._tcp.local");
   *p++ = 0; *p++ = 12; *p++ = 0x00; *p++ = 0x01;
-  *p++ = 0; *p++ = 0; *p++ = 0x11; *p++ = 0x94;
+  put_ttl(p, goodbye ? 0 : AD_DNSSD_PTR_TTL);
   rl = p; p += 2; rs = p; p = put_dnsname(p, inst);
   { uint16_t n = p - rs; rl[0] = n >> 8; rl[1] = n; }
 
   p = put_dnsname(p, inst);
   *p++ = 0; *p++ = 33; *p++ = 0x80; *p++ = 0x01;
-  *p++ = 0; *p++ = 0; *p++ = 0x00; *p++ = 0x78;
+  put_ttl(p, goodbye ? 0 : 120);
   rl = p; p += 2; rs = p;
   *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
   *p++ = AIRDROP_PORT >> 8; *p++ = AIRDROP_PORT & 0xff;
@@ -69,7 +86,7 @@ static int build_mdns_msg(uint8_t *d) {
 
   p = put_dnsname(p, inst);
   *p++ = 0; *p++ = 16; *p++ = 0x80; *p++ = 0x01;
-  *p++ = 0; *p++ = 0; *p++ = 0x00; *p++ = 0x78;
+  put_ttl(p, goodbye ? 0 : 120);
   rl = p; p += 2; rs = p;
   const size_t txtLength = sizeof AD_AIRDROP_TXT - 1;
   *p++ = txtLength; memcpy(p, AD_AIRDROP_TXT, txtLength); p += txtLength;
@@ -77,12 +94,12 @@ static int build_mdns_msg(uint8_t *d) {
 
   p = put_dnsname(p, host);
   *p++ = 0; *p++ = 28; *p++ = 0x80; *p++ = 0x01;
-  *p++ = 0; *p++ = 0; *p++ = 0x00; *p++ = 0x78;
+  put_ttl(p, goodbye ? 0 : 120);
   *p++ = 0; *p++ = 16; memcpy(p, g_id.ll, 16); p += 16;
 
   p = put_dnsname(p, host);
   *p++ = 0; *p++ = 47; *p++ = 0x80; *p++ = 0x01;
-  *p++ = 0; *p++ = 0; *p++ = 0x00; *p++ = 0x78;
+  put_ttl(p, goodbye ? 0 : 120);
   rl = p; p += 2; rs = p;
   p = put_dnsname(p, host);
   *p++ = 0x00; *p++ = 0x04; *p++ = 0x00; *p++ = 0x00; *p++ = 0x00; *p++ = 0x08;
@@ -90,7 +107,7 @@ static int build_mdns_msg(uint8_t *d) {
 
   p = put_dnsname(p, inst);
   *p++ = 0; *p++ = 47; *p++ = 0x80; *p++ = 0x01;
-  *p++ = 0; *p++ = 0; *p++ = 0x00; *p++ = 0x78;
+  put_ttl(p, goodbye ? 0 : 120);
   rl = p; p += 2; rs = p;
   p = put_dnsname(p, inst);
   *p++ = 0x00; *p++ = 0x05; *p++ = 0x00; *p++ = 0x00; *p++ = 0x80; *p++ = 0x00; *p++ = 0x40;
@@ -99,11 +116,11 @@ static int build_mdns_msg(uint8_t *d) {
   return p - d;
 }
 
-static int build_mdns_ip6(uint8_t *frame) {
+static int build_mdns_ip6(uint8_t *frame, bool goodbye) {
   uint8_t *buf = frame + AWDL_TX_HEADROOM;
   static const uint8_t mip[16] = {0xff,0x02,0,0,0,0,0,0,0,0,0,0,0,0,0,0xfb};
   uint8_t *dns = buf + 48;
-  int dlen   = build_mdns_msg(dns);
+  int dlen   = build_mdns_msg(dns, goodbye);
   int udplen = 8 + dlen;
 
   uint8_t *p = buf;
@@ -122,6 +139,15 @@ static int build_mdns_ip6(uint8_t *frame) {
   return (int)(p - buf);
 }
 
+void rememberQuerier(const uint8_t src[6])
+{
+    for (size_t i = 0; i < querierCount; ++i)
+        if (memcmp(src, queriers[i], sizeof queriers[i]) == 0) return;
+    memcpy(queriers[nextQuerier], src, sizeof queriers[nextQuerier]);
+    nextQuerier = (nextQuerier + 1) % MaxQueriers;
+    if (querierCount < MaxQueriers) ++querierCount;
+}
+
 void onFrame(void *, const uint8_t src[6], const uint8_t *ip, size_t length)
 {
     if (length < 60 || ip[6] != 17 || ip[7] != 255 ||
@@ -130,10 +156,24 @@ void onFrame(void *, const uint8_t src[6], const uint8_t *ip, size_t length)
     if (udpLength < 20 || udpLength > length - 40) return;
     const uint8_t *dns = ip + 48;
     const int dnsLength = static_cast<int>(udpLength - 8);
-    if (ad_dnssd_asks_us(dns, dnsLength, &own) &&
-        !ad_dnssd_known_answer_suppresses(dns, dnsLength, &own)) {
-        awdl_tx_ip6_now(src, reply, replyLength);
+    if (!ad_dnssd_asks_us(dns, dnsLength, &own)) return;
+
+    replying = true;
+    if (!stopping) {
+        rememberQuerier(src);
+        if (!ad_dnssd_known_answer_suppresses(dns, dnsLength, &own))
+            awdl_tx_ip6_now(src, reply, replyLength);
     }
+    replying = false;
+}
+
+void sendGoodbye()
+{
+    // AWDL's ESP32 driver accepts a unicast link destination for these mDNS packets.
+    if (awdl_tx_ip6_now(queriers[nextGoodbye], reply, replyLength) == 0) ++goodbyesSent;
+    nextGoodbye = (nextGoodbye + 1) % querierCount;
+    if (--goodbyesLeft) awdl_on_next_mif(sendGoodbye);
+    else goodbyeDone = true;
 }
 }
 
@@ -141,6 +181,28 @@ void AirDropStartDiscovery(const AwdlIdentity &identity)
 {
     g_id = identity;
     own = {g_id.instance};
-    replyLength = build_mdns_ip6(reply);
+    querierCount = nextQuerier = 0;
+    stopping = false;
+    replyLength = build_mdns_ip6(reply, false);
     awdl_rx_tap_set(onFrame, nullptr);
+}
+
+void AirDropStopDiscovery()
+{
+    stopping = true;
+    awdl_rx_tap_set(nullptr, nullptr);
+    const int64_t deadline = esp_timer_get_time() + 1500000;
+    // The receive callback may still be using the shared frame buffer.
+    while (replying && esp_timer_get_time() < deadline) vTaskDelay(1);
+    if (replying || !querierCount) return;
+
+    replyLength = build_mdns_ip6(reply, true);
+    nextGoodbye = 0;
+    goodbyesLeft = querierCount * 2;
+    goodbyesSent = 0;
+    goodbyeDone = false;
+    awdl_on_next_mif(sendGoodbye);
+    while (!goodbyeDone && esp_timer_get_time() < deadline) vTaskDelay(1);
+    if (goodbyesSent) vTaskDelay(pdMS_TO_TICKS(30));
+    printf("airdrop: DNS goodbye sent %u/%u\n", goodbyesSent.load(), unsigned(querierCount * 2));
 }

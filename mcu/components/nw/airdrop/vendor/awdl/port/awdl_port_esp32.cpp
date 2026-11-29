@@ -1009,9 +1009,10 @@ static void handle_data(const uint8_t *pl, uint16_t len) {
   // effects, and the second is ENFORCED rather than documented -- see g_in_tap.
   const auto tap = g_rx_tap.load(std::memory_order_acquire);
   if (tap && iplen > 0) {
+    const bool was_in_tap = g_in_tap;
     g_in_tap = true;
     tap(g_rx_tap_ctx, &pl[10], ip, (size_t)iplen);
-    g_in_tap = false;
+    g_in_tap = was_in_tap;
   }
 
   if (nh == 58) {
@@ -1621,9 +1622,14 @@ int awdl_rx_tap_set(awdl_rx_tap_fn fn, void *ctx) {
  * keeps that from being a call out of src/awdl into src/airdrop. */
 static void (*g_announce_cb)(void *) = nullptr;
 static void  *g_announce_ctx = nullptr;
+static std::atomic<void (*)(void)> g_next_mif_cb{nullptr};
 
 int awdl_set_announce_cb(void (*fn)(void *ctx), void *ctx) {
   g_announce_cb = fn; g_announce_ctx = ctx; return 0;
+}
+
+void awdl_on_next_mif(void (*fn)(void)) {
+  g_next_mif_cb.store(fn);
 }
 
 /* --- diagnostics the tap is allowed to use ------------------------------------------ */
@@ -2114,6 +2120,12 @@ void awdl_cadence_pass(void) {
   // sel is post-election, so do_mif and sel.idx >= 0 cannot disagree.
   if (out.do_mif) {
     send_mif(sel);
+    const auto next = g_next_mif_cb.load() && in_ch6_window_now() ? g_next_mif_cb.exchange(nullptr) : nullptr;
+    if (next) {
+      g_in_tap = true;
+      next();
+      g_in_tap = false;
+    }
     // The announcement itself belongs to the layer above, through the registered
     // callback. Nested inside do_mif: an announcement rides a window we have already
     // decided to transmit in.
@@ -2386,6 +2398,7 @@ esp_err_t awdl_end(void) {
   }
   g_proc_started = false;
   awdl_rx_tap_set(nullptr, nullptr);
+  g_next_mif_cb.store(nullptr);
 
   /* 2. The radio. Promiscuous off FIRST: sniffer_cb writes into the frame ring from the
    *    Wi-Fi task, and proc_task is already gone, so every frame after this point is work
