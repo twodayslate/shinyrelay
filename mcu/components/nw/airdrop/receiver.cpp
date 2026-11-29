@@ -544,11 +544,12 @@ struct Receiver {
             inet_ntop(AF_INET6, &peer.sin6_addr, address, sizeof address);
             printf("airdrop: request from %s. Use airdrop accept to receive it.\n", address);
             conn.deadline = std::min(until, esp_timer_get_time() + 25 * Second);
-            // Keep reading while the prompt is up. The sender can finish its
-            // request, and queued TCP data does not occupy RAM during approval.
+            // Read while the prompt is up instead of leaving metadata queued in TCP.
             if (!body.drain()) {
-                receiveError = conn.readError == MBEDTLS_ERR_SSL_ALLOC_FAILED ?
-                    "RECEIVER OUT OF MEMORY" : "SENDER CONNECTION LOST";
+                if (stop) return false;
+                if (conn.readError == MBEDTLS_ERR_SSL_ALLOC_FAILED) receiveError = "RECEIVER OUT OF MEMORY";
+                else if (!conn.active()) receiveError = "APPROVAL DATA TIMED OUT";
+                else receiveError = "SENDER CONNECTION LOST";
                 printf("airdrop: approval metadata incomplete after %lu bytes (TLS %d)\n",
                        static_cast<unsigned long>(body.consumed), conn.readError);
                 return false;
@@ -591,10 +592,12 @@ struct Receiver {
                 game = transfer.game;
                 transfer.ramHeld = false;
             } else {
-                if (result == AirDropArchiveResult::NoMemory) conn.response("503 Service Unavailable");
+                const bool noMemory = result == AirDropArchiveResult::NoMemory ||
+                                      conn.readError == MBEDTLS_ERR_SSL_ALLOC_FAILED;
+                if (noMemory) conn.response("503 Service Unavailable");
                 else conn.response("422 Unprocessable Content");
                 printf("airdrop: upload failed (%d)\n", int(result));
-                receiveError = result == AirDropArchiveResult::NoMemory ? "RECEIVER OUT OF MEMORY" : "COULD NOT RECEIVE ROM";
+                receiveError = noMemory ? "RECEIVER OUT OF MEMORY" : "COULD NOT RECEIVE ROM";
             }
         } else {
             conn.response("404 Not Found");

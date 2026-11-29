@@ -118,9 +118,10 @@ passed their checks. The app-only USB install, reboot, and AirDrop listener
 passed on a physical Chromatic with FPGA 18.36. Finder on macOS 27.2.1 listed
 **Chromatic** under **Other Devices**. With Preview 4, macOS completed discovery
 on two fresh listen windows in under 15 seconds each. Finder can time out and
-retry before the console appears. File transfer and saving still need
-end-to-end testing. The receiver uses the nearby-device mode with a temporary
-certificate and local approval.
+retry before the console appears. A 32 KiB homebrew ROM transferred from Finder
+to **Play Now** with the Mac's Wi-Fi on Auto. Saving to the device library and
+SD card still needs end-to-end testing. The receiver uses the nearby-device
+mode with a temporary certificate and local approval.
 
 ## Test the archive reader on a host
 

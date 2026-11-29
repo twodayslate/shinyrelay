@@ -563,6 +563,20 @@ static FrameWords *g_rx_frame;
 static struct AwdlRing g_ring_cur;     // cursors + drop count (awdl_ring.h)
 static_assert(AWDL_RING_POW2(RING_SLOTS), "RING_SLOTS must be a power of two");
 
+static void store_frame_words(volatile uint32_t *words, const uint8_t *bytes, size_t size) {
+  const size_t full_words = size / sizeof(uint32_t);
+  for (size_t i = 0; i < full_words; ++i) {
+    uint32_t word;
+    memcpy(&word, bytes + i * sizeof word, sizeof word);
+    words[i] = word;
+  }
+  if (const size_t tail = size % sizeof(uint32_t)) {
+    uint32_t word = 0;
+    memcpy(&word, bytes + full_words * sizeof word, tail);
+    words[full_words] = word;
+  }
+}
+
 // ---- promiscuous RX callback (core 0, WiFi task) — KEEP MINIMAL -------------
 static void sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
   int64_t t0 = esp_timer_get_time();
@@ -587,18 +601,7 @@ static void sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
   if (slot >= 0) {
     const uint16_t copied = len > SNAP_LEN ? SNAP_LEN : len;
     g_ring_info[slot] = {pkt->rx_ctrl.timestamp, t0, static_cast<int8_t>(pkt->rx_ctrl.rssi), copied};
-    volatile uint32_t *words = g_ring[slot];
-    const size_t full_words = copied / sizeof(uint32_t);
-    for (size_t i = 0; i < full_words; ++i) {
-      uint32_t word;
-      memcpy(&word, pl + i * sizeof word, sizeof word);
-      words[i] = word;
-    }
-    if (const size_t tail = copied % sizeof(uint32_t)) {
-      uint32_t word = 0;
-      memcpy(&word, pl + full_words * sizeof word, tail);
-      words[full_words] = word;
-    }
+    store_frame_words(g_ring[slot], pl, copied);
     awdl_ring_commit(&g_ring_cur);
   }
   uint32_t dt = (uint32_t)(esp_timer_get_time() - t0);
@@ -1678,7 +1681,11 @@ static_assert(AWDL_NETIF_MTU >= 1280, "IPv6 requires a link MTU of at least 1280
 static constexpr size_t NetifTxQueueBytes = 4096;
 static_assert(AWDL_NETIF_MTU + AWDL_TX_HEADROOM + 8 <= NetifTxQueueBytes / 2,
               "The no-split transmit ring must hold a full AWDL frame");
+static_assert(AWDL_TX_HEADROOM % sizeof(uint32_t) == 0, "The queued IP header must be word-aligned");
 static RingbufHandle_t g_netif_txq = nullptr;
+static StaticRingbuffer_t g_netif_txq_control;
+static uint8_t *g_netif_txq_storage = nullptr;
+static uint32_t g_netif_tx_frame[(AWDL_NETIF_MTU + AWDL_TX_HEADROOM + 3) / 4];
 
 /* ESP-IDF 5.3 has no public raw TX-completion callback. Keep the
  * same scheduled transmit path and let TCP retransmit missed segments. */
@@ -1729,10 +1736,12 @@ static esp_err_t awdl_netif_transmit(void *h, void *buffer, size_t len) {
     trace_ip('T', e, e + 14, (size_t)iplen, ESP_ERR_NO_MEM);
     return ESP_ERR_NO_MEM;
   }
-  uint8_t *frame = static_cast<uint8_t *>(item);
-  build_awdl_data_at(frame, e, ethertype, iplen, g_awdl_data_seq++);
-  memcpy(frame + AWDL_TX_HEADROOM, e + 14, (size_t)iplen);
-  xRingbufferSendComplete(g_netif_txq, frame);
+  uint8_t header[AWDL_TX_HEADROOM];
+  build_awdl_data_at(header, e, ethertype, iplen, g_awdl_data_seq++);
+  auto *words = static_cast<uint32_t *>(item);
+  store_frame_words(words, header, sizeof header);
+  store_frame_words(words + sizeof header / sizeof *words, e + 14, (size_t)iplen);
+  xRingbufferSendComplete(g_netif_txq, item);
   trace_ip('T', e, e + 14, (size_t)iplen, ESP_OK);
   { UBaseType_t d = 0;
     vRingbufferGetInfo(g_netif_txq, nullptr, nullptr, nullptr, nullptr, &d);
@@ -1773,8 +1782,12 @@ static void awdl_netif_flush_tx(int budget, int64_t deadline_us) {
   // traffic), and that is the peer's decision, not ours.
   while (budget-- > 0 && esp_timer_get_time() < deadline_us && in_ch6_window_now()) {
     size_t size;
-    auto *frame = static_cast<uint8_t *>(xRingbufferReceive(g_netif_txq, &size, 0));
-    if (!frame) break;
+    void *item = xRingbufferReceive(g_netif_txq, &size, 0);
+    if (!item) break;
+    // The queue may be in IRAM. Copy aligned words into byte-accessible DRAM for the radio.
+    const auto *words = static_cast<const volatile uint32_t *>(item);
+    for (size_t i = 0; i < (size + 3) / 4; ++i) g_netif_tx_frame[i] = words[i];
+    const auto *frame = reinterpret_cast<const uint8_t *>(g_netif_tx_frame);
     /* The return is READ, at this and every other injection site in this file. Discarding
        it is how a transmit path that never works keeps a counter that says it does.
        netif_tx_sent counts what the driver ACCEPTED;
@@ -1792,7 +1805,7 @@ static void awdl_netif_flush_tx(int budget, int64_t deadline_us) {
       g_diag.netif_tx_err_nh   = (size > 46) ? frame[46] : 0;
       g_diag.netif_tx_err_icmp = (size > 80 && frame[46] == 58) ? frame[80] : 0;
     }
-    vRingbufferReturnItem(g_netif_txq, frame);
+    vRingbufferReturnItem(g_netif_txq, item);
   }
 }
 
@@ -1834,7 +1847,12 @@ static esp_err_t awdl_netif_post_attach(esp_netif_t *netif, void *h) {
 }
 
 static esp_err_t awdl_netif_init(void) {
-  g_netif_txq = xRingbufferCreate(NetifTxQueueBytes, RINGBUF_TYPE_NOSPLIT);
+  // Prefer IRAM so a large TLS record can coexist with the receive packets that fill it.
+  g_netif_txq_storage = static_cast<uint8_t *>(heap_caps_malloc_prefer(NetifTxQueueBytes, 2,
+    MALLOC_CAP_INTERNAL | MALLOC_CAP_EXEC, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  if (!g_netif_txq_storage) return ESP_ERR_NO_MEM;
+  g_netif_txq = xRingbufferCreateStatic(NetifTxQueueBytes, RINGBUF_TYPE_NOSPLIT,
+                                       g_netif_txq_storage, &g_netif_txq_control);
   if (!g_netif_txq) return ESP_ERR_NO_MEM;
   static esp_netif_inherent_config_t base = {};
   base.flags = (esp_netif_flags_t)(ESP_NETIF_FLAG_AUTOUP | ESP_NETIF_FLAG_MLDV6_REPORT |
@@ -2426,6 +2444,8 @@ esp_err_t awdl_end(void) {
   free(g_rx_frame);
   g_rx_frame = nullptr;
   if (g_netif_txq) { vRingbufferDelete(g_netif_txq); g_netif_txq = nullptr; }
+  free(g_netif_txq_storage);
+  g_netif_txq_storage = nullptr;
 
   /* 4. State a later begin() must not inherit. The rings, the window and the tick are
    *    re-initialised by begin() itself; what it does NOT reset is the ND6 seed table,
