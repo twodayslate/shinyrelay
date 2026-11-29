@@ -72,7 +72,7 @@ typedef struct {
     uint16_t GameVer;
     char Path[204];
     uint16_t BodyLen;
-    uint8_t Body[NW_TX_SIZE];
+    uint8_t Body[];
 } Job_t;
 
 typedef struct {
@@ -108,7 +108,7 @@ static uint8_t _Enabled = 1;
 static nw_esp_t _E;
 static QueueHandle_t _Q, _JobQ;
 static TaskHandle_t _Task, _HttpTask;
-static Job_t _Job;                // handed to the HTTP task by value through _JobQ (id only)
+static volatile uint8_t _JobId;
 static volatile uint8_t _CancelId = 0xFF;
 static Handle_t _Handles[kHandles];
 static uint8_t _NextHandle = 0;
@@ -821,7 +821,7 @@ static void RunJob(const Job_t *j, Result_t *r)
 static void HttpTask(void *arg)
 {
     (void)arg;
-    uint8_t id;
+    Job_t *job;
     for (;;) {
         // the cart install's own connection is worked here too (cf_dev.c): no second task, no second stack
 #ifdef NW_CARTFLASH
@@ -829,7 +829,7 @@ static void HttpTask(void *arg)
 #else
         const int cf = 0;
 #endif
-        if (xQueueReceive(_JobQ, &id, pdMS_TO_TICKS(cf ? 10 : 1000)) != pdTRUE) {
+        if (xQueueReceive(_JobQ, &job, pdMS_TO_TICKS(cf ? 10 : 1000)) != pdTRUE) {
             // idle: free the TLS buffers. Under the mutex: another task (the console's `nw http`, the
             // cart fetch) may be INSIDE a request on this client, and _CliLast is only set when a
             // request ends, so a connect that began after a long wait looked idle and was freed
@@ -840,9 +840,14 @@ static void HttpTask(void *arg)
             }
             continue;
         }
-        if (id != _Job.Id || _CancelId == id) continue;   // superseded / cancelled before it started
+        const uint8_t id = job->Id;
+        if (id != _JobId || _CancelId == id) {
+            free(job);
+            continue;
+        }
         Msg_t m = {.Kind = kMsg_Complete, .Result = {.Id = id, .Body = _RecvHeld ? NULL : malloc(kBodyMax)}};
-        RunJob(&_Job, &m.Result);
+        RunJob(job, &m.Result);
+        free(job);
         m.Result.Notify = _HdrNotify;
         // The network task owns the response after the message is queued.
         if (xQueueSend(_Q, &m, portMAX_DELAY) != pdTRUE) free(m.Result.Body);
@@ -852,17 +857,30 @@ static void HttpTask(void *arg)
 static void BeCall(void *user, nw_esp_t *e, uint8_t id, const nw_call_t *c)
 {
     (void)user;
-    (void)e;
     _CancelId = 0xFF;
-    _Job.Id = id;
-    _Job.Op = c->op;
-    memcpy(_Job.GameId, c->game_id, 16);
-    _Job.GameVer = c->game_ver;
-    snprintf(_Job.Path, sizeof(_Job.Path), "%s", c->path ? c->path : "");
-    _Job.BodyLen = c->body_len > sizeof(_Job.Body) ? sizeof(_Job.Body) : c->body_len;
-    if (_Job.BodyLen) memcpy(_Job.Body, c->body, _Job.BodyLen);
+    _JobId = id;
+    if (_RecvHeld) {
+        nw_esp_complete(e, id, NW_S_OFFLINE, 0, 0, NULL, 0);
+        return;
+    }
+    const uint16_t bodyLen = c->body_len > NW_TX_SIZE ? NW_TX_SIZE : c->body_len;
+    Job_t *job = malloc(sizeof(*job) + bodyLen);
+    if (!job) {
+        nw_esp_complete(e, id, NW_S_SERVER_ERROR, 0, 0, NULL, 0);
+        return;
+    }
+    job->Id = id;
+    job->Op = c->op;
+    memcpy(job->GameId, c->game_id, 16);
+    job->GameVer = c->game_ver;
+    snprintf(job->Path, sizeof(job->Path), "%s", c->path ? c->path : "");
+    job->BodyLen = bodyLen;
+    if (bodyLen) memcpy(job->Body, c->body, bodyLen);
     if (_E.title[0]) snprintf(_LastTitle, sizeof(_LastTitle), "%s", _E.title);
-    (void)xQueueSend(_JobQ, &id, 0);
+    if (xQueueSend(_JobQ, &job, 0) != pdTRUE) {
+        free(job);
+        nw_esp_complete(e, id, NW_S_TIMEOUT, 0, 0, NULL, 0);
+    }
 }
 
 static void BeCancel(void *user, uint8_t id)
@@ -1348,7 +1366,7 @@ void NW_Initialize(void)
 {
     Load();
     _Q = xQueueCreate(kQueueLen, sizeof(Msg_t));
-    _JobQ = xQueueCreate(4, sizeof(uint8_t));
+    _JobQ = xQueueCreate(4, sizeof(Job_t *));
     const esp_console_cmd_t cmd = {
         .command = "nw",
         .help = "Network window service: nw [status|on|off|url <base>|token <t>|http <path> [body]|room host|mine|join <c>|leave]",

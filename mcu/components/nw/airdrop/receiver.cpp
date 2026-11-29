@@ -24,6 +24,9 @@
 #include "mbedtls/ssl.h"
 #include "mbedtls/ssl_cache.h"
 #include "mbedtls/x509_crt.h"
+#if CONFIG_MBEDTLS_DYNAMIC_BUFFER
+#include "mbedtls/esp_mbedtls_dynamic.h"
+#endif
 #include "vendor/awdl/port/awdl_port_esp32.h"
 #include "vendor/protocol/ad_bplist.h"
 
@@ -161,6 +164,7 @@ struct Connection {
     uint8_t buffer[1024];
     size_t pending = 0;
     size_t offset = 0;
+    bool uploadBufferReserved = false;
 
     explicit Connection(int socket, int64_t until) : fd(socket), net{socket}, deadline(until)
     {
@@ -174,6 +178,19 @@ struct Connection {
     }
 
     bool active() const { return !stop && esp_timer_get_time() < deadline; }
+
+    bool reserveUploadBuffer()
+    {
+#if CONFIG_MBEDTLS_DYNAMIC_BUFFER
+        if (uploadBufferReserved || offset != pending || mbedtls_ssl_check_pending(&ssl) ||
+            !ssl.MBEDTLS_PRIVATE(in_buf)) return true;
+        // Keep the receive record buffer for the life of this connection.
+        // Reallocating it between records competes with the network packet pool.
+        if (esp_mbedtls_dynamic_set_rx_buf_static(&ssl) != ESP_OK) return false;
+        uploadBufferReserved = true;
+#endif
+        return true;
+    }
 
     void beginUpload()
     {
@@ -465,7 +482,7 @@ struct Transfer {
                 CfDev_ShareOthersBusy()) return false;
             cf_title_from_header(cart, self.game.title);
             self.game.saveSize = cf_lib_cart_save(info.type, info.ramsz);
-            if (!self.beginRam() || CfRc_RamPut(0, self.header, sizeof self.header)) return false;
+            if (CfRc_RamPut(0, self.header, sizeof self.header)) return false;
             self.game.crc = cf_crc32(0, self.header, sizeof self.header);
             data += take;
             size -= take;
@@ -477,14 +494,6 @@ struct Transfer {
         return true;
     }
 
-    bool beginRam()
-    {
-        if (ramHeld) return true;
-        if (CfDev_ShareOthersBusy()) return false;
-        ramHeld = true;
-        return CfRc_RamBegin() == 0;
-    }
-
     static int readHistory(void *context, uint32_t offset, uint8_t *data)
     {
         const auto &self = *static_cast<Transfer *>(context);
@@ -494,7 +503,7 @@ struct Transfer {
     static int writeHistory(void *context, uint32_t offset, const uint8_t *data)
     {
         auto &self = *static_cast<Transfer *>(context);
-        return self.body.conn.active() && self.beginRam() ? CfRc_ScratchWriteKib(offset, data) : -1;
+        return self.body.conn.active() ? CfRc_ScratchWriteKib(offset, data) : -1;
     }
 
     bool finish()
@@ -508,8 +517,14 @@ struct Receiver {
     AirDropGame &game;
     sockaddr_in6 permitted{};
     int64_t permissionUntil = 0;
+    bool ramHeld = false;
 
     explicit Receiver(AirDropGame &game) : game(game) {}
+
+    ~Receiver()
+    {
+        if (ramHeld) CfRc_RamRelease();
+    }
 
     bool fromApprovedPeer(const sockaddr_in6 &peer) const
     {
@@ -534,6 +549,11 @@ struct Receiver {
     bool handle(Connection &conn, const sockaddr_in6 &peer, int64_t until)
     {
         conn.deadline = std::min(until, esp_timer_get_time() + HandshakeTimeout);
+        if (fromApprovedPeer(peer) && !conn.reserveUploadBuffer()) {
+            receiveError = "RECEIVER OUT OF MEMORY";
+            conn.response("503 Service Unavailable");
+            return false;
+        }
         Request req;
         if (!req.parse(conn)) return false;
         if (req.expect) {
@@ -574,6 +594,26 @@ struct Receiver {
                 return false;
             }
             conn.deadline = esp_timer_get_time() + HandshakeTimeout;
+            if (!req.close && !conn.reserveUploadBuffer()) {
+                receiveError = "RECEIVER OUT OF MEMORY";
+                conn.response("503 Service Unavailable");
+                return false;
+            }
+            if (CfDev_ShareOthersBusy() || CfRc_Playing()) {
+                receiveError = "GAME STORAGE BUSY";
+                conn.response("503 Service Unavailable");
+                return false;
+            }
+            // Reserve the DMA write and readback buffers before the sender
+            // can queue a full TLS record with the upload.
+            ramHeld = true;
+            const int staging = CfRc_RamBeginWithReadback();
+            if (staging) {
+                printf("airdrop: could not prepare ROM staging (%d)\n", staging);
+                receiveError = staging == -2 ? "RECEIVER OUT OF MEMORY" : "GAME STORAGE BUSY";
+                conn.response("503 Service Unavailable");
+                return false;
+            }
             if (!identity(conn, false, !req.close)) {
                 receiveError = "SENDER CONNECTION LOST";
                 puts("airdrop: could not send approval response");
@@ -585,7 +625,7 @@ struct Receiver {
             puts("airdrop: approved, waiting for upload");
             return !req.close;
         } else if (!strcmp(req.route, "/Upload")) {
-            if (!fromApprovedPeer(peer)) {
+            if (!ramHeld || !fromApprovedPeer(peer)) {
                 conn.response("403 Forbidden");
                 return false;
             }
@@ -594,6 +634,8 @@ struct Receiver {
             state = AirDropReceiving;
             puts("airdrop: receiving upload");
             Transfer transfer{body, {}};
+            transfer.ramHeld = true;
+            ramHeld = false;
             const AirDropArchiveIO io{&transfer, Transfer::read, Transfer::begin, Transfer::write,
                                       Transfer::readHistory, Transfer::writeHistory};
             const auto result = AirDropReadArchive(io, CF_RC_ROM_MAX);

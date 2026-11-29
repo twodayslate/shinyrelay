@@ -214,7 +214,7 @@ int CfRc_PsramRead(uint32_t addr, uint8_t *dst, uint32_t n)
         int e = CfRc_Op(CF_RC_O_RREAD, addr & ~0u, ke, 0, 200);
         if (e) return e;
         { const int we = win_read_sure((uint16_t)ke); if (we) return we; }
-        memcpy(dst, _Buf, k);
+        if (dst != _Buf) memcpy(dst, _Buf, k);
         dst += k; addr += k; n -= k;
     }
     return 0;
@@ -224,7 +224,6 @@ int CfRc_PsramRead(uint32_t addr, uint8_t *dst, uint32_t n)
  * compared by crc32 per KiB; 0 = all there */
 int CfRc_LoadFromFlash(uint32_t src, uint32_t dst, uint32_t len, uint32_t *crc_out)
 {
-    static uint8_t chk[1024];
     if (!buf_ok() || (dst & 1023u) || (len & 1023u)) return -1;
     uint32_t crc = 0;
     for (uint32_t o = 0; o < len; o += 1024) {
@@ -235,17 +234,13 @@ int CfRc_LoadFromFlash(uint32_t src, uint32_t dst, uint32_t len, uint32_t *crc_o
         for (;;) {
             if (OSD_QspiPsramWrite(dst + o, _Buf)) return -4;
             vTaskDelay(1);                                  /* the 1 KiB burst lands */
-            int e = CfRc_PsramRead(dst + o, chk, 1024);
+            int e = CfRc_PsramRead(dst + o, _Buf, 1024);
             if (e) return e;
-            if (crc32_step(0, chk, 1024) == want) break;
+            const uint32_t got = crc32_step(0, _Buf, 1024);
+            if (got == want) break;
             if (++tries == 3) {
-                static uint8_t src_b[1024];
-                (void)esp_flash_read(NULL, src_b, src + o, 1024);
-                int d = 0;
-                while (d < 1024 && src_b[d] == chk[d]) d++;
-                printf("rc: PSRAM %06lx: read back differs from byte %d (want %02x %02x %02x %02x, got %02x %02x %02x %02x)\n",
-                       (unsigned long)(dst + o), d, src_b[d & ~3], src_b[(d & ~3) + 1], src_b[(d & ~3) + 2], src_b[(d & ~3) + 3],
-                       chk[d & ~3], chk[(d & ~3) + 1], chk[(d & ~3) + 2], chk[(d & ~3) + 3]);
+                printf("rc: PSRAM %06lx: read-back CRC %08lx, expected %08lx\n",
+                       (unsigned long)(dst + o), (unsigned long)got, (unsigned long)want);
                 return -5;
             }
             if (esp_flash_read(NULL, _Buf, src + o, 1024) != ESP_OK) return -3;
@@ -2782,6 +2777,13 @@ int CfRc_RamBegin(void)
     if (CfRc_Reset() != 0 || CfRc_Cfg(0, 0, 0, 0, CF_RC_A_HOLD)) return -3;   /* the core waits while its game changes */
     return 0;
 }
+#if CONFIG_NW_AIRDROP
+int CfRc_RamBeginWithReadback(void)
+{
+    if (!buf_ok()) return -2;
+    return CfRc_RamBegin();
+}
+#endif
 static int carry_out(void)
 {
     if (!buf_ok()) return -2;

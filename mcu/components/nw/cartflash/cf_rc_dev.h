@@ -55,6 +55,9 @@ const char *CfRc_SdPath(void);
 int      CfRc_SdPlaying(void);
 /* 1.1.0: a game bigger than the staging area streamed into PSRAM (HTTP task), then played from there (not kept) */
 int      CfRc_RamBegin(void);
+#if CONFIG_NW_AIRDROP
+int      CfRc_RamBeginWithReadback(void);
+#endif
 int      CfRc_RamPut(uint32_t off, const uint8_t *b, uint32_t n);
 int      CfRc_RamEnd(uint32_t size);
 void     CfRc_PlayInRam(uint32_t size, uint32_t crc, const char *title);
