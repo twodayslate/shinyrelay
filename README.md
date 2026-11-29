@@ -1,5 +1,14 @@
 # Shiny Relay
 
+This fork adds an experimental AirDrop receiver and a local USB installer for
+the ModRetro Chromatic. Open **System → AirDrop** to receive `.gb` and `.gbc`
+files. The console can save to its game library or SD card, or play from RAM.
+
+- [Local installation, build, and restore guide](docs/AIRDROP.md)
+- [Prebuilt AirDrop firmware](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.1)
+
+The upstream Shiny Relay overview follows.
+
 Shiny Relay is a Wi-Fi link cable for the ModRetro Chromatic. It carries the Game Boy link
 port over Wi-Fi, so link games (trades, battles, 2-player modes) work with no cable between
 the two players. Games run unmodified: the game sees a normal link cable.

@@ -121,6 +121,7 @@ void     CfRc_LibCopyStaged(uint32_t *size, uint32_t *crc, uint8_t sha[32]);
 int      CfRc_LibKeepStaged(uint32_t src, uint32_t len, uint32_t crc, const char *title, int play);
 #include "cf_lib.h"
 int      CfRc_LibPlanStream(uint32_t stored_size, const char *title, cf_lib_tx_t *tx);
+int      CfRc_LibPlanRom(uint32_t size, uint32_t save_size, uint32_t crc, const char *title, cf_lib_tx_t *tx);
 int      CfRc_LibTxWrite(cf_lib_tx_t *tx, const uint8_t *b, uint32_t n);
 int      CfRc_LibStreamEnd(cf_lib_tx_t *tx);  /* async (CfRc_LibBusy / CfRc_LibResult / CfRc_LibUid) */
 uint32_t CfRc_LibUid(void);
@@ -131,6 +132,7 @@ int      CfRc_RamRegion(uint32_t base, uint32_t max);    /* the PSRAM writer (Cf
 int      CfRc_ScratchRead(uint32_t off, uint8_t *b, uint32_t n);
 int      CfRc_ScratchReadFast(uint32_t off, uint8_t *b, uint32_t n, uint32_t len);   /* timed windows: may be wrong now and then */
 void     CfRc_ScratchFastDone(void);
+int      CfRc_RamReadBegin(void);                      /* turn off the RAM cart before reading staged bytes */
 int      CfRc_ScratchReadBegin(void);                  /* before reading scratch back: the RAM cart off, the core let go */
 void     CfRc_RamRelease(void);                          /* PSRAM written for something that does not play: back to the cartridge */
 void     CfRc_PlayScratch(uint32_t len, const char *title, int save_given);           /* an SGZ1 container in scratch: unpacked, played */

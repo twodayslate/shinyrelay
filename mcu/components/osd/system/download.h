@@ -9,3 +9,9 @@
 OSD_Result_t Download_Draw(void *arg);
 OSD_Result_t Download_OnButton(const Button_t Button, const ButtonState_t State, void *arg);
 OSD_Result_t Download_OnTransition(void *arg);
+
+#if CONFIG_NW_AIRDROP
+OSD_Result_t AirDrop_Draw(void *arg);
+OSD_Result_t AirDrop_OnButton(Button_t Button, ButtonState_t State, void *arg);
+OSD_Result_t AirDrop_OnTransition(void *arg);
+#endif

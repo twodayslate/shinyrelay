@@ -1336,6 +1336,10 @@ int NW_CfRange(const char *rel, uint32_t off, uint16_t max, const uint8_t **data
 const char *NW_CfLastWhy(void) { return _LastWhy; }
 #endif
 
+#if CONFIG_NW_AIRDROP
+void NwAirDrop_Register(void);
+#endif
+
 void NW_Initialize(void)
 {
     Load();
@@ -1348,6 +1352,9 @@ void NW_Initialize(void)
         .func = &CmdNw,
     };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
+#if CONFIG_NW_AIRDROP
+    NwAirDrop_Register();
+#endif
     CWL_SetStatusExtra(StatusExtra);
 #ifdef NW_CARTFLASH
     CfDev_Init();

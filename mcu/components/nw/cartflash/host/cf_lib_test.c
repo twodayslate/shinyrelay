@@ -26,8 +26,8 @@ static int f_erase(void *u, uint32_t a, uint32_t n)
 {
     (void)u;
     if (dead || a < BASE || (a & 0xFFF) || (n & 0xFFF) || a + n > BASE + FMAX) return -1;
-    if (ops++ == cut_at) { memset(F + a - BASE, 0xFF, n / 2); dead = 1; return -1; }
-    memset(F + a - BASE, 0xFF, n);
+    if (ops++ == cut_at) { memset(F + (a - BASE), 0xFF, n / 2); dead = 1; return -1; }
+    memset(F + (a - BASE), 0xFF, n);
     for (uint32_t s = 0; s < n; s += 0x1000) n_erase[(a - BASE + s) >> 12]++;
     return 0;
 }
@@ -44,7 +44,7 @@ static int f_read(void *u, uint32_t a, uint8_t *b, uint32_t n)
 {
     (void)u;
     if (dead || a < BASE || a + n > BASE + FMAX) return -1;
-    memcpy(b, F + a - BASE, n);
+    memcpy(b, F + (a - BASE), n);
     return 0;
 }
 static const cf_lib_flash_t FL = { NULL, BASE, SIZE, f_erase, f_prog, f_read, NULL };

@@ -1947,12 +1947,16 @@ int CfRc_LibGet(int i, cf_lib_view_ent_t *o)
     portEXIT_CRITICAL(&_LibMux);
     return ok ? 0 : -1;
 }
-static void ask_task(int req);
+static int ask_task(int req);
 static int lib_ask(int op)
 {
     if (_LibOp.busy) return -1;
     _LibOp.busy = 1; _LibOp.op = op; _LibOp.res = 0;
-    ask_task(_P.req ? _P.req : 4);                      /* (4: wake up, nothing else) */
+    if (ask_task(_P.req ? _P.req : 4)) {               /* (4: wake up, nothing else) */
+        _LibOp.res = CF_LIB_E_FLASH;
+        _LibOp.busy = 0;
+        return -1;
+    }
     return 0;
 }
 void CfRc_LibHold(int on)
@@ -1992,14 +1996,25 @@ void CfRc_PlayAfterStop(int card, uint32_t uid, const char *path)
    on this unit: kept in the staging area, as 1.1.0. 0 = asked */
 /* a stream's plan from the last look at the library (no FPGA op: any task); the save region planned at 64 KiB (two
    slots of 32 KiB) until the game's header says its own. 0 = it fits, tx ready */
-int CfRc_LibPlanStream(uint32_t stored_size, const char *title, cf_lib_tx_t *tx)
+static int lib_plan_stream(uint32_t stored_size, uint32_t save_size, uint32_t crc, const char *title, cf_lib_tx_t *tx)
 {
     if (_LibArea != 1 || !_LibMapOk) return CF_LIB_E_NOAREA;
     cf_lib_ent_t m;
     memset(&m, 0, sizeof m);
-    m.stored_size = stored_size; m.save_size = 0x8000u;
+    m.stored_size = stored_size;
+    m.save_size = save_size;
+    m.stored_crc = crc;
     snprintf(m.title, sizeof m.title, "%s", title ? title : "");
     return cf_lib_plan(_LibMap, _LibMapN, _LibMapSeq, _LibMapGames, &m, tx);
+}
+int CfRc_LibPlanStream(uint32_t stored_size, const char *title, cf_lib_tx_t *tx)
+{
+    return lib_plan_stream(stored_size, 0x8000u, 0, title, tx);
+}
+int CfRc_LibPlanRom(uint32_t size, uint32_t save_size, uint32_t crc, const char *title, cf_lib_tx_t *tx)
+{
+    if (!_L) return CF_LIB_E_NOAREA;
+    return lib_plan_stream(size, save_size, crc, title, tx);
 }
 /* the first bytes of a stream hold the game's header (an SGZ1 container's copy of 0x134..0x14F at 48, or the ROM's own):
    the plan made again with the game's own save region before anything is written, so a game whose save does not fit is
@@ -2681,7 +2696,7 @@ static void rc_task(void *arg)
 }
 
 /* a request for the task (set under the lock it checks before it ends), and the task started if it is not running */
-static void ask_task(int req)
+static int ask_task(int req)
 {
     int start;
     portENTER_CRITICAL(&_TaskMux);
@@ -2691,9 +2706,16 @@ static void ask_task(int req)
     portEXIT_CRITICAL(&_TaskMux);
     if (start) {
         TaskHandle_t h = NULL;
-        if (xTaskCreate(rc_task, "rc", 4096, NULL, 4, &h) != pdPASS) { portENTER_CRITICAL(&_TaskMux); _P.task = NULL; portEXIT_CRITICAL(&_TaskMux); }
-        else _P.task = h;
+        if (xTaskCreate(rc_task, "rc", 4096, NULL, 4, &h) != pdPASS) {
+            portENTER_CRITICAL(&_TaskMux);
+            _P.task = NULL;
+            _P.req = 0;
+            portEXIT_CRITICAL(&_TaskMux);
+            return -1;
+        }
+        _P.task = h;
     }
+    return 0;
 }
 void CfRc_Init(void)
 {
@@ -2827,12 +2849,13 @@ int CfRc_ScratchReadFast(uint32_t off, uint8_t *b, uint32_t n, uint32_t len)
 void CfRc_ScratchFastDone(void) { ahead_done(); }
 /* lane share1: scratch about to be read back (a container to unpack onto the card): the RAM cart off and the core let go first
    (window reads with the core held come a word late now and then); the writer's KiB freed */
-int CfRc_ScratchReadBegin(void)
+int CfRc_RamReadBegin(void)
 {
     if (_Carry) { heap_caps_free(_Carry); _Carry = NULL; }
     if (CfRc_Playing()) return -1;
     return CfRc_Reset() == 0 && CfRc_Cfg(0, 0, 0, 0, 0) == 0 ? 0 : -1;
 }
+int CfRc_ScratchReadBegin(void) { return CfRc_RamReadBegin(); }
 /* lane share1: PSRAM was written for something that does not play now: the writer's KiB freed, the core let go (the cartridge
    in the slot starts again, as after a RAM game) */
 void CfRc_RamRelease(void)

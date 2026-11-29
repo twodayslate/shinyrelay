@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+tool_python="$root/mcu/build/chromatic-tools/bin/python"
+
+case ${1:-} in
+    setup)
+        shift
+        case "$*" in
+            '') ;;
+            --fpga)
+                if ! command -v openFPGALoader >/dev/null 2>&1 && ! command -v openfpgaloader >/dev/null 2>&1; then
+                    brew install openfpgaloader
+                fi
+                ;;
+            -h|--help)
+                echo 'Usage: chromatic-airdrop setup [--fpga]'
+                exit 0
+                ;;
+            *)
+                echo 'Usage: chromatic-airdrop setup [--fpga]' >&2
+                exit 2
+                ;;
+        esac
+        python3 -m venv "$root/mcu/build/chromatic-tools"
+        "$tool_python" -m pip install --disable-pip-version-check 'esptool==4.14.0'
+        exec "$tool_python" "$root/tools/chromatic_airdrop.py" prepare
+        ;;
+    build)
+        if ! command -v idf.py >/dev/null 2>&1; then
+            echo 'Load ESP-IDF 5.3.4, then run this command again.' >&2
+            exit 1
+        fi
+        shift
+        cd "$root/mcu"
+        exec idf.py -B build/airdrop -D SDKCONFIG=build/airdrop/sdkconfig \
+            -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.usbcart;sdkconfig.wifiinst;sdkconfig.airdrop' \
+            build "$@"
+        ;;
+esac
+
+if [ ! -x "$tool_python" ]; then
+    tool_python=python3
+fi
+exec "$tool_python" "$root/tools/chromatic_airdrop.py" "$@"

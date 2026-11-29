@@ -97,12 +97,28 @@ static HOT int decode_fast(cf_infl_t *s, const uint16_t *fast, int fb, const uin
     return decode(s, count, sym, out);
 }
 
-static HOT uint8_t *at(cf_infl_t *s, uint32_t p) { return s->seg[p >> s->seg_shift] + (p & ((1u << s->seg_shift) - 1u)); }
+static HOT uint8_t *at(cf_infl_t *s, uint32_t p)
+{
+#ifdef CONFIG_NW_AIRDROP
+    p &= s->window_mask;
+#endif
+    return s->seg[p >> s->seg_shift] + (p & ((1u << s->seg_shift) - 1u));
+}
+static HOT int emit_segment(cf_infl_t *s)
+{
+#ifdef CONFIG_NW_AIRDROP
+    const uint32_t span = 1u << s->seg_shift;
+    if (s->emit && (s->out_pos & (span - 1u)) == 0)
+        return s->emit(s->u, at(s, s->out_pos - span), span);
+#endif
+    (void)s;
+    return 0;
+}
 static HOT int put(cf_infl_t *s, uint8_t c)
 {
     if (s->out_pos >= s->out_len) return -5;                      /* more than the block's bytes */
     *at(s, s->out_pos++) = c;
-    return 0;
+    return emit_segment(s);
 }
 
 static const uint16_t kLenBase[29] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 };
@@ -118,9 +134,7 @@ static HOT int codes(cf_infl_t *s)
         int e = decode_fast(s, s->lfast, CF_INFL_LFAST, s->lcount, s->lsym, &sym);
         if (e) return e;
         if (sym < 256) {                                             /* a literal: straight into its piece */
-            if (s->out_pos >= s->out_len) return -5;
-            s->seg[s->out_pos >> s->seg_shift][s->out_pos & ((1u << s->seg_shift) - 1u)] = (uint8_t)sym;
-            s->out_pos++;
+            if ((e = put(s, (uint8_t)sym))) return e;
             continue;
         }
         if (sym == 256) return 0;
@@ -144,12 +158,13 @@ static HOT int codes(cf_infl_t *s)
             const uint32_t droom = mask + 1u - (dpos & mask), sroom = mask + 1u - (spos & mask);
             if (run > droom) run = droom;
             if (run > sroom) run = sroom;
-            uint8_t *d = s->seg[dpos >> s->seg_shift] + (dpos & mask);
-            const uint8_t *sp = s->seg[spos >> s->seg_shift] + (spos & mask);
+            uint8_t *d = at(s, dpos);
+            const uint8_t *sp = at(s, spos);
             for (uint32_t i = 0; i < run; i++) d[i] = sp[i];
             dpos += run; spos += run; left -= run;
+            s->out_pos = dpos;
+            if ((e = emit_segment(s))) return e;
         }
-        s->out_pos += len;
     }
 }
 static int fixed(cf_infl_t *s)
@@ -209,7 +224,7 @@ static int stored(cf_infl_t *s)
     return 0;
 }
 
-int cf_inflate(cf_infl_t *s, int (*rd)(void *u, uint32_t off, uint8_t *b, uint32_t n), void *u, uint32_t src_off, uint32_t src_len,
+static int inflate(cf_infl_t *s, int (*rd)(void *u, uint32_t off, uint8_t *b, uint32_t n), void *u, uint32_t src_off, uint32_t src_len,
                uint8_t *const *seg, uint8_t seg_shift, uint32_t out_len)
 {
     s->rd = rd; s->u = u; s->src_off = src_off; s->src_len = src_len; s->src_done = 0;
@@ -227,5 +242,30 @@ int cf_inflate(cf_infl_t *s, int (*rd)(void *u, uint32_t off, uint8_t *b, uint32
     } while (!last);
     /* every byte of the stream used (only the last byte's padding bits left), exactly the block's length out */
     if (s->in_pos != s->in_n || s->src_done != s->src_len || s->bitcnt >= 8) return -11;
-    return s->out_pos == s->out_len ? 0 : -12;
+    return 0;
 }
+
+int cf_inflate(cf_infl_t *s, int (*rd)(void *, uint32_t, uint8_t *, uint32_t), void *u, uint32_t src_off, uint32_t src_len,
+               uint8_t *const *seg, uint8_t seg_shift, uint32_t out_len)
+{
+#ifdef CONFIG_NW_AIRDROP
+    s->window_mask = UINT32_MAX;
+    s->emit = NULL;
+#endif
+    const int e = inflate(s, rd, u, src_off, src_len, seg, seg_shift, out_len);
+    return e ? e : s->out_pos == out_len ? 0 : -12;
+}
+
+#ifdef CONFIG_NW_AIRDROP
+int cf_inflate_stream(cf_infl_t *s, int (*rd)(void *, uint32_t, uint8_t *, uint32_t),
+                      int (*emit)(void *, const uint8_t *, uint32_t), void *u, uint32_t src_len,
+                      uint8_t *const *seg, uint8_t seg_shift, uint32_t out_max)
+{
+    s->window_mask = 32767;
+    s->emit = emit;
+    const int e = inflate(s, rd, u, 0, src_len, seg, seg_shift, out_max);
+    const uint32_t tail = s->out_pos & ((1u << seg_shift) - 1u);
+    if (e || tail == 0) return e;
+    return emit(u, at(s, s->out_pos - tail), tail);
+}
+#endif

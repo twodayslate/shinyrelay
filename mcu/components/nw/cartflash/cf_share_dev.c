@@ -17,6 +17,10 @@
 #endif
 #include "cf_share_dev.h"
 #include "cf_share.h"
+#include "sdkconfig.h"
+#if CONFIG_NW_AIRDROP
+#include "airdrop/receiver.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -799,6 +803,9 @@ static int start(sh_t *S)
 }
 int CfShare_SendStart(int src, uint32_t uid, const char *path, const char *title)
 {
+#if CONFIG_NW_AIRDROP
+    if (NwAirDrop_Active()) return -1;
+#endif
     if (_S || CfShare_Busy() || CfDev_ShareOthersBusy()) return -1;
     sh_t *S = calloc(1, sizeof *S);
     if (!S) return -2;
@@ -814,6 +821,9 @@ int CfShare_SendStart(int src, uint32_t uid, const char *path, const char *title
 }
 int CfShare_RecvStart(void)
 {
+#if CONFIG_NW_AIRDROP
+    if (NwAirDrop_Active()) return -1;
+#endif
     if (_S || CfShare_Busy() || CfDev_ShareOthersBusy()) return -1;
     sh_t *S = calloc(1, sizeof *S);
     if (!S) return -2;

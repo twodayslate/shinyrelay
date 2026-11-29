@@ -59,7 +59,7 @@ static void t_library(const char *fsname, uint32_t n, uint32_t heap)
         rom(b, sizeof b, t, 0x1B, 0, 3);
         const char *dir = (i % 3 == 0) ? "/GAMES" : (i % 3 == 1) ? "/GAMES/Pokemon/Gen 1" : "/Other Games";
         snprintf(p, sizeof p, "%s/game %04u.%s", dir, (unsigned)i, i % 2 ? "gbc" : "gb");
-        if (put(p, b, sizeof b) == 0) { memcpy(titles[want], t, 17); want++; }
+        if (put(p, b, sizeof b) == 0) { strcpy(titles[want], t); want++; }
     }
     put("/GAMES/readme.txt", b, 100);
     put("/.hidden/x.gb", b, sizeof b);

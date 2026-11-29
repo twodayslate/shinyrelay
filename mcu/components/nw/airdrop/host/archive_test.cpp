@@ -1,0 +1,139 @@
+#include "../archive.h"
+
+#include <algorithm>
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+#include <zlib.h>
+
+using Bytes = std::vector<uint8_t>;
+
+static void addEntry(Bytes &archive, const char *name, unsigned mode, const Bytes &data)
+{
+    char header[77];
+    const size_t nameSize = strlen(name) + 1;
+    assert(snprintf(header, sizeof header, "070707%06o%06o%06o%06o%06o%06o%06o%011o%06o%011o",
+                    0u, 0u, mode, 0u, 0u, 1u, 0u, 0u, unsigned(nameSize), unsigned(data.size())) == 76);
+    archive.insert(archive.end(), header, header + 76);
+    archive.insert(archive.end(), name, name + nameSize);
+    archive.insert(archive.end(), data.begin(), data.end());
+}
+
+static void appendLength(Bytes &destination, uint32_t length)
+{
+    for (int shift = 24; shift >= 0; shift -= 8) destination.push_back(length >> shift);
+}
+
+static Bytes encode(const Bytes &archive, bool compressed)
+{
+    Bytes encoded;
+    for (size_t offset = 0; offset < archive.size(); offset += 131072) {
+        const size_t count = std::min<size_t>(131072, archive.size() - offset);
+        if (compressed) {
+            unsigned long size = compressBound(count);
+            Bytes record(size);
+            assert(compress(record.data(), &size, archive.data() + offset, count) == Z_OK);
+            appendLength(encoded, size);
+            encoded.insert(encoded.end(), record.begin(), record.begin() + size);
+        } else {
+            appendLength(encoded, 0x80000000u | count);
+            encoded.insert(encoded.end(), archive.begin() + offset, archive.begin() + offset + count);
+        }
+    }
+    return encoded;
+}
+
+struct Fixture {
+    const Bytes &body;
+    Bytes rom;
+    size_t offset = 0;
+    uint32_t declared = 0;
+    std::string basename;
+
+    static int read(void *context, uint8_t *data, size_t size)
+    {
+        auto &f = *static_cast<Fixture *>(context);
+        const size_t count = std::min({size, f.body.size() - f.offset, size_t(37)});
+        memcpy(data, f.body.data() + f.offset, count);
+        f.offset += count;
+        return count;
+    }
+
+    static bool begin(void *context, uint32_t size, const char *basename)
+    {
+        auto &f = *static_cast<Fixture *>(context);
+        f.declared = size;
+        f.basename = basename;
+        return true;
+    }
+
+    static bool write(void *context, const uint8_t *data, size_t size)
+    {
+        auto &f = *static_cast<Fixture *>(context);
+        f.rom.insert(f.rom.end(), data, data + size);
+        return true;
+    }
+
+    AirDropArchiveResult decode()
+    {
+        return AirDropReadArchive({this, read, begin, write}, 256 * 1024);
+    }
+};
+
+int main()
+{
+    // Include overlapping copies and a repeated pattern spanning the 32 KiB ring.
+    Bytes rom(196608);
+    uint32_t prng = 3;
+    for (size_t i = 0; i < 29000; ++i) {
+        prng = prng * 1664525u + 1013904223u;
+        rom[i] = prng >> 24;
+    }
+    for (size_t i = 29000; i < 150000; ++i) rom[i] = rom[i % 29000];
+
+    Bytes archive;
+    addEntry(archive, ".", 0040000, {});
+    addEntry(archive, "./._GAME.GBC", 0100000, {0x00, 0x05, 0x16, 0x07});
+    addEntry(archive, "./folder/GAME.GBC", 0100000, rom);
+    Bytes valid = archive;
+    addEntry(valid, "TRAILER!!!", 0, {});
+    valid.resize(valid.size() + 13, 0);
+    for (bool compressed : {false, true}) {
+        Bytes body = encode(valid, compressed);
+        Fixture decoded{body};
+        assert(decoded.decode() == AirDropArchiveResult::Ok);
+        assert(decoded.declared == rom.size() && decoded.rom == rom && decoded.basename == "GAME.GBC");
+
+        Bytes terminated = body;
+        appendLength(terminated, 0);
+        Fixture withTerminator{terminated};
+        assert(withTerminator.decode() == AirDropArchiveResult::Ok);
+        terminated.push_back(0);
+        Fixture trailing{terminated};
+        assert(trailing.decode() == AirDropArchiveResult::Invalid);
+
+        if (compressed) {
+            body.back() ^= 1;
+            Fixture corrupt{body};
+            assert(corrupt.decode() == AirDropArchiveResult::Invalid);
+        }
+        body.pop_back();
+        Fixture truncated{body};
+        assert(truncated.decode() == AirDropArchiveResult::Invalid);
+    }
+
+    Bytes duplicate = archive;
+    addEntry(duplicate, "./second.gb", 0100000, rom);
+    addEntry(duplicate, "TRAILER!!!", 0, {});
+    Bytes wrongType;
+    addEntry(wrongType, "file.txt", 0100000, rom);
+    addEntry(wrongType, "TRAILER!!!", 0, {});
+    for (const auto *bad : {&archive, &duplicate, &wrongType}) {
+        const Bytes body = encode(*bad, true);
+        Fixture fixture{body};
+        assert(fixture.decode() == AirDropArchiveResult::Invalid);
+    }
+    puts("AirDrop archive checks passed");
+}

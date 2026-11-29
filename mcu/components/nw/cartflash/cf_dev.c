@@ -20,6 +20,9 @@
 #define TRK(s) (s)   // jpmenu1: marks an id of the string table (components/l10n); the page that draws the text translates it
 #endif
 #include "sdkconfig.h"
+#if CONFIG_NW_AIRDROP
+#include "airdrop/receiver.h"
+#endif
 #ifdef CONFIG_NW_CARTFLASH
 #include <stdio.h>
 #include <stdlib.h>
@@ -2921,10 +2924,22 @@ void CfDev_View(NwCartView_t *out)
 #include "esp_app_desc.h"
 #include "esp_random.h"
 static cf_ota_t *_OtaP;
-void CfDev_Button(int a) { if (!(a == 1 && _OtaP && cf_ota_busy(_OtaP))) cf_install_button(&_Inst, a); }   /* (1.1.0: not while an update runs) */
+void CfDev_Button(int a)
+{
+#if CONFIG_NW_AIRDROP
+    if (a == 1 && NwAirDrop_Active()) return;
+#endif
+    if (!(a == 1 && _OtaP && cf_ota_busy(_OtaP))) cf_install_button(&_Inst, a);
+}
 /* lane ui110dev: GET GAMES (osd/system/getgames.c) over the install machine: receive mode for the catalog (asked of the nw
    task), the page's calls between the polls, and whether this receive mode is GET GAMES's */
-void CfDev_GgStart(void) { if (!(_OtaP && cf_ota_busy(_OtaP))) _GgWant = 1; }
+void CfDev_GgStart(void)
+{
+#if CONFIG_NW_AIRDROP
+    if (NwAirDrop_Active()) return;
+#endif
+    if (!(_OtaP && cf_ota_busy(_OtaP))) _GgWant = 1;
+}
 int  CfDev_GgSide(const char *path, const char *body, char *out, int cap) { return cf_install_side(&_Inst, path, body, out, cap); }
 int  CfDev_GgSideDone(int *code) { return cf_install_side_done(&_Inst, code); }
 int  CfDev_GgReady(void) { return cf_install_has_code(&_Inst); }
@@ -3277,6 +3292,9 @@ static const char *oh_busy_why(void)
 /* fwshrink1: the card lent for a load / an install / receive mode (Sd_Lend) is mounted again once none of them runs */
 static void sd_takeback_tick(void)
 {
+#if CONFIG_NW_AIRDROP
+    if (NwAirDrop_Active()) return;
+#endif
     static uint32_t next;
     const uint32_t now = now_ms();
     if (!Sd_Lent() || (int32_t)(now - next) < 0) return;
@@ -3296,6 +3314,9 @@ int CfDev_ShareOthersBusy(void)
 static int oh_busy(void *u)
 {
     (void)u;
+#if CONFIG_NW_AIRDROP
+    if (NwAirDrop_Active()) return 1;
+#endif
     const char *why = oh_busy_why();
     if (why) printf("cf: update: not now: %s\n", why);
     return why != NULL;
@@ -3938,7 +3959,13 @@ static void usb_set_baud(void *u, uint32_t baud)
 #else
 #define CF_NET_ON 0
 #endif
-bool CwlOnline_TlsHold(void) { return _Cf.armed || _Cf.probe_armed || CF_NET_ON || _CartHeld; }   /* ... or the install's connection is open: one TLS session, ever */
+bool CwlOnline_TlsHold(void)
+{
+#if CONFIG_NW_AIRDROP
+    if (NwAirDrop_Active()) return true;
+#endif
+    return _Cf.armed || _Cf.probe_armed || CF_NET_ON || _CartHeld;
+}
 
 /* `cart usb ...`: its own small frame (noinline), nothing big on the console task's stack: the
    bench commands below keep a 1 KB frame of their own and are never under this one. */

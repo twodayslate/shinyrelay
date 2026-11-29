@@ -108,8 +108,8 @@ typedef struct {
     uint8_t  svsect[CF_LIB_MAX_GAMES];    /* the sector each newest record is in (0xFF: none) */
     int      ready;                       /* savefast1: ready_slot of ready_uid is erased (this boot only) */
     uint32_t ready_uid;
+    uint8_t  buf[CF_LIB_BUF];             /* word-aligned scratch for index and journal records */
     uint16_t ready_slot;
-    uint8_t  buf[CF_LIB_BUF];             /* scratch */
 } cf_lib_t;
 
 int  cf_lib_open(cf_lib_t *L, const cf_lib_flash_t *f);      /* the live index (none = an empty library); 0 ok */

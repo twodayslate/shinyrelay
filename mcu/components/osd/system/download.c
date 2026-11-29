@@ -6,6 +6,10 @@
 #include "osd_shared.h"
 #include "lvgl.h"
 
+#if CONFIG_NW_AIRDROP
+#include "airdrop/receiver.h"
+#endif
+
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -32,6 +36,9 @@ typedef struct {
     uint8_t White;      // bit i: row i is drawn white
     uint8_t Styled;     // bit i: row i has its style
     uint8_t ShareWhy;   // m110s: B: FROM A CHROMATIC did not start (kShare_*): said until a button
+#if CONFIG_NW_AIRDROP
+    uint8_t AirDropChoice;
+#endif
 } Download_t;
 
 static Download_t _Ctx;
@@ -214,11 +221,8 @@ OSD_Result_t Download_OnButton(const Button_t Button, const ButtonState_t State,
     return kOSD_Result_Ok;
 }
 
-OSD_Result_t Download_OnTransition(void *arg)
+static void ClearRows(void)
 {
-    (void)arg;
-    Share_HostLeft();                   // lane share1
-    _Ctx.ShareWhy = 0;
     for (int i = 0; i < kRows; i++)
     {
         if (_Ctx.pLabel[i] != NULL)
@@ -228,5 +232,81 @@ OSD_Result_t Download_OnTransition(void *arg)
         }
     }
     _Ctx.Styled = 0;
+}
+
+OSD_Result_t Download_OnTransition(void *arg)
+{
+    (void)arg;
+    Share_HostLeft();                   // lane share1
+    _Ctx.ShareWhy = 0;
+    ClearRows();
     return kOSD_Result_Ok;
 }
+
+#if CONFIG_NW_AIRDROP
+static bool AirDropCanStart(AirDropState state)
+{
+    return state == AirDropIdle || state == AirDropComplete || state == AirDropFailed || state == AirDropSaveFailed;
+}
+
+OSD_Result_t AirDrop_Draw(void *arg)
+{
+    if (arg == NULL) return kOSD_Result_Err_NullDataPtr;
+    const AirDropState state = NwAirDrop_State();
+    static const char *const message[] = {
+        [AirDropIdle] = "RECEIVE  A  GB/GBC  ROM",
+        [AirDropStarting] = "STARTING...",
+        [AirDropListening] = "SEND  TO  CHROMATIC",
+        [AirDropPending] = "ACCEPT  THIS  ROM?",
+        [AirDropReceiving] = "RECEIVING...",
+        [AirDropSaving] = "FINISHING  TRANSFER...",
+        [AirDropComplete] = "TRANSFER  COMPLETE",
+        [AirDropFailed] = "NO  ROM  RECEIVED",
+        [AirDropSaveFailed] = "COULD  NOT  SAVE",
+    };
+    static const char *const choices[AirDropDestinationCount] = {
+        [AirDropAuto] = "AUTO",
+        [AirDropDevice] = "ON  CHROMATIC",
+        [AirDropSdCard] = "SD  CARD",
+        [AirDropPlayNow] = "PLAY  NOW",
+    };
+    const bool canStart = AirDropCanStart(state);
+    const AirDropDestination choice = canStart ? (AirDropDestination)_Ctx.AirDropChoice : NwAirDrop_Destination();
+    const char *detail = NULL;
+    if (state == AirDropListening) detail = "FROM  THE  SHARE  SHEET";
+    else if (state == AirDropComplete || state == AirDropSaveFailed) detail = NwAirDrop_ResultText();
+    else if (state == AirDropIdle && choice == AirDropAuto) detail = "CHROMATIC, THEN SD";
+    const char *R[kRows] = { "AIRDROP", message[state],
+        detail, choices[choice], NULL, canStart ? "A:  LISTEN" : state == AirDropPending ? "A:  ACCEPT" : NULL,
+        canStart ? "B:  CHANGE  DESTINATION" : state == AirDropSaving ? NULL : "B:  CANCEL" };
+    const bool W[kRows] = { true, false, false, false, false, true, true };
+    Rows(arg, R, W);
+    return kOSD_Result_Ok;
+}
+
+OSD_Result_t AirDrop_OnButton(Button_t Button, ButtonState_t State, void *arg)
+{
+    (void)arg;
+    if (State != kButtonState_Pressed) return kOSD_Result_Ok;
+    const AirDropState state = NwAirDrop_State();
+    if (Button == kButton_A)
+    {
+        if (state == AirDropPending) NwAirDrop_Approve();
+        else if (AirDropCanStart(state)) NwAirDrop_Start((AirDropDestination)_Ctx.AirDropChoice);
+    }
+    else if (Button == kButton_B)
+    {
+        if (AirDropCanStart(state)) _Ctx.AirDropChoice = (_Ctx.AirDropChoice + 1) % AirDropDestinationCount;
+        NwAirDrop_Cancel();
+    }
+    return kOSD_Result_Ok;
+}
+
+OSD_Result_t AirDrop_OnTransition(void *arg)
+{
+    (void)arg;
+    if (NwAirDrop_Active()) NwAirDrop_Cancel();
+    ClearRows();
+    return kOSD_Result_Ok;
+}
+#endif

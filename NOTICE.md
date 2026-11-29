@@ -42,6 +42,7 @@ its bitstream has no USB device, so the shipping image is built with the Gowin t
 | newlib C library | `LICENSES/newlib.txt` |
 | LVGL 8.4.0 (and its Montserrat font, SIL OFL) | MIT, `LICENSES/LVGL-MIT.txt` |
 | QR Code generator (Project Nayuki), inside LVGL | MIT, `LICENSES/qrcodegen-MIT.txt` |
+| ESP32Drop AWDL and AirDrop code, adapted for the optional AirDrop build | 0BSD, `mcu/components/nw/airdrop/vendor/LICENSE-ESP32Drop`. Upstream revision [92bdc12](https://github.com/s-iwaki-d/ESP32Drop/tree/92bdc1221924ca522f3ccbebbd9353612ce5b2d7). |
 | Bitmap fonts and images in `mcu/components/fonts`, `mcu/components/images` | as published by ModRetro (unchanged by Shiny Relay) |
 
 ## The installers

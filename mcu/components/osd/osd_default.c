@@ -717,6 +717,21 @@ static void CreateMenuSystem(lv_obj_t *const pScreen)
         ESP_LOGE(TAG, "%s tab item init failed %d", Download.Widget.Name, eResult);
         return;
     }
+#if CONFIG_NW_AIRDROP
+    static TabItem_t AirDrop = {
+        .Widget = {
+            .Name = "AIRDROP",
+            .fnDraw = AirDrop_Draw,
+            .fnOnButton = AirDrop_OnButton,
+            .fnOnTransition = AirDrop_OnTransition,
+        },
+    };
+    if ((eResult = Tab_AddItem(pList, &AirDrop, pScreen)) != kOSD_Result_Ok)
+    {
+        ESP_LOGE(TAG, "%s tab item init failed %d", AirDrop.Widget.Name, eResult);
+        return;
+    }
+#endif
     // 1.1.0: Shiny Relay's own update over Wi-Fi (A: CHECK FOR UPDATE)
     static TabItem_t Update = {
         .Widget = {

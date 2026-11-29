@@ -1,0 +1,4 @@
+# Experimental native AirDrop receiver on the classic ESP32.
+CONFIG_NW_AIRDROP=y
+CONFIG_LWIP_IPV6=y
+CONFIG_MBEDTLS_TLS_SERVER_AND_CLIENT=y

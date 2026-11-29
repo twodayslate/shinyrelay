@@ -1,0 +1,119 @@
+# Experimental AirDrop receiver
+
+This opt-in ESP32 build adds **System → AirDrop** to Shiny Relay 1.1.15.
+Press **B** to choose a destination, then press **A** to listen for two minutes.
+In Files on an iPhone, share one
+`.gb` or `.gbc` file via AirDrop and look for **Chromatic**. Press **A**
+on the console to approve the pending request. **B** cancels before the transfer
+finishes receiving. The equivalent serial console commands are
+`airdrop start [auto|device|sd|play]`, `airdrop accept`, `airdrop status`, and
+`airdrop stop`.
+
+- **Auto** (default) saves the ROM in the Chromatic's game library. It uses the
+  SD card if the console library is unavailable or the ROM will not fit.
+- **On Chromatic** saves directly to the console's internal game library.
+- **SD card** saves to `/GAMES` using the received filename, with a suffix
+  added when the name is already taken.
+- **Play now** launches the ROM from RAM for the current play session.
+
+Saved games appear under **System → Games**. If a selected destination cannot
+save the ROM, check the result on the Chromatic. The sender's completion
+indicates that the ROM arrived. The console shows the result of saving it.
+
+The receiver accepts one ROM from a DvZip-compressed or stored CPIO archive.
+It stages the game in the FPGA's RAM and finishes saving after releasing the
+radio. Stop an existing RAM game before listening. This requires the full Shiny
+Relay FPGA design with version 18.30 or later. The wireless link is paused
+while the receiver owns the radio.
+
+## Install locally over USB
+
+Run these commands from the project root. The local scripts use a USB data
+cable and a powered-on Chromatic. The firmware install and subsequent AirDrop
+transfers can both run offline after setup. Setup downloads the ESP32 tools and
+caches the verified Shiny Relay 1.1.15 and FPGA 18.36 release files.
+
+```sh
+./tools/chromatic-airdrop setup
+./tools/chromatic-airdrop check
+```
+
+If `check` suggests `install`, use the app-only path. The first command previews
+the operation. The second backs up the ESP32 and writes the AirDrop app.
+
+```sh
+./tools/chromatic-airdrop install
+./tools/chromatic-airdrop install --apply
+```
+
+For a first install from stock firmware or an older layout, use `--bootstrap`.
+On macOS, `setup --fpga` installs openFPGALoader via Homebrew. If openFPGALoader
+is already on your `PATH`, the script uses that copy. The bootstrap writes both
+chips after backing them up. On the Shiny Relay recovery/full FPGA layout, it
+copies the existing game area that fits below both FPGA image slots. Keep the
+first full backup to recover your previous firmware and internal game data.
+
+```sh
+./tools/chromatic-airdrop setup --fpga
+./tools/chromatic-airdrop install --bootstrap
+./tools/chromatic-airdrop install --bootstrap --apply
+```
+
+Once the write completes, open **System → AirDrop**. The installer uses
+`mcu/build/airdrop/mcu_fw.bin` by default. On a fresh checkout, download
+`mcu_fw.bin` from the [AirDrop prerelease](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.1)
+and place it there, or pass `--image /path/to/mcu_fw.bin` to each install command.
+You can also build it with the command below. Use `install --official` for the
+cached public Shiny Relay release.
+
+### Back up and restore
+
+Backups are stored in private directories under
+`~/.local/share/chromatic-airdrop/backups`. A backup can contain Wi-Fi settings.
+Use `backup` for both chips or `backup --esp-only` for the ESP32 alone. A full
+backup and a full restore require openFPGALoader. Use the directory printed by
+the backup or installer as the argument to `restore`.
+
+```sh
+./tools/chromatic-airdrop backup
+./tools/chromatic-airdrop restore /path/to/backup-directory
+./tools/chromatic-airdrop restore /path/to/backup-directory --apply
+```
+
+If a failed FPGA write leaves only the JTAG bridge visible, connect the original
+Chromatic by itself and use `restore /path/to/backup-directory --fpga-only` to
+preview recovery. Add `--apply` to restore the FPGA. Once USB serial returns,
+run the full restore if the ESP32 also needs to be recovered.
+
+## Build the ESP32 app
+
+Use ESP-IDF 5.3.4 with the ESP32 toolchain and a fresh SDK configuration.
+From the source root with the ESP-IDF environment loaded:
+
+```sh
+./tools/chromatic-airdrop build
+```
+
+The image is `mcu/build/airdrop/mcu_fw.bin`. The build uses the Shiny Relay
+Wi-Fi install partition layout. See the generated `flasher_args.json` for
+the layout.
+
+The ESP32 cross-build and the DvZip/CPIO decoder have been checked. Physical
+Chromatic testing is pending, including share-sheet discovery, TLS
+interoperability, radio timing, and available heap during a transfer. The
+receiver uses the nearby-device mode with a temporary certificate and local
+approval. Contacts Only and Bluetooth wake-up are outside this build.
+
+## Test the archive reader on a host
+
+From the source root, with a C compiler, C++17 compiler, and zlib:
+
+```sh
+nw=mcu/components/nw
+test_dir=$(mktemp -d)
+cc -O2 -DCONFIG_NW_AIRDROP=1 -c "$nw/cartflash/cf_inflate.c" -o "$test_dir/inflate.o"
+c++ -std=c++17 -O2 -DCONFIG_NW_AIRDROP=1 -I"$nw/cartflash" \
+  "$nw/airdrop/archive.cpp" "$nw/airdrop/host/archive_test.cpp" "$test_dir/inflate.o" \
+  -lz -o "$test_dir/archive-test"
+"$test_dir/archive-test"
+```

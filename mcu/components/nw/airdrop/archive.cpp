@@ -1,0 +1,207 @@
+#include "archive.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <strings.h>
+
+extern "C" {
+#include "cf_inflate.h"
+}
+
+namespace {
+
+constexpr size_t SegmentSize = 2048;
+constexpr uint32_t RecordSize = 128 * 1024;
+constexpr uint32_t StoredFlag = 0x80000000u;
+
+uint32_t be32(const uint8_t *p)
+{
+    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+}
+
+bool octal(const uint8_t *p, size_t count, uint32_t &value)
+{
+    value = 0;
+    while (count--) {
+        if (*p < '0' || *p > '7' || value > UINT32_MAX / 8) return false;
+        value = value * 8 + (*p++ - '0');
+    }
+    return true;
+}
+
+struct Cpio {
+    const AirDropArchiveIO &io;
+    uint32_t maxRom;
+    enum class Stage { Header, Name, Data, Done } stage = Stage::Header;
+    uint8_t field[256];
+    size_t used = 0;
+    size_t need = 76;
+    uint32_t total = 0;
+    uint32_t fileSize = 0;
+    uint32_t mode = 0;
+    bool foundRom = false;
+    bool currentRom = false;
+
+    bool nextField()
+    {
+        used = 0;
+        if (stage == Stage::Header) {
+            if (memcmp(field, "070707", 6) || !octal(field + 18, 6, mode) ||
+                !octal(field + 65, 11, fileSize)) return false;
+            uint32_t nameSize;
+            if (!octal(field + 59, 6, nameSize) || nameSize < 2 || nameSize > sizeof field) return false;
+            stage = Stage::Name;
+            need = nameSize;
+            return true;
+        }
+
+        if (field[need - 1] || memchr(field, 0, need - 1)) return false;
+        const char *name = reinterpret_cast<const char *>(field);
+        if (strcmp(name, "TRAILER!!!") == 0) {
+            stage = Stage::Done;
+            return fileSize == 0 && foundRom;
+        }
+        const char *base = strrchr(name, '/');
+        base = base ? base + 1 : name;
+        const char *ext = strrchr(base, '.');
+        currentRom = (mode & 0170000) == 0100000 && strncmp(base, "._", 2) != 0 &&
+                     ext && (!strcasecmp(ext, ".gb") || !strcasecmp(ext, ".gbc"));
+        if (currentRom) {
+            if (foundRom || fileSize < 32768 || fileSize > maxRom || !io.beginRom(io.context, fileSize, base))
+                return false;
+            foundRom = true;
+        } else if (fileSize && strncmp(base, "._", 2) != 0) {
+            return false;
+        }
+        need = fileSize ? fileSize : 76;
+        stage = fileSize ? Stage::Data : Stage::Header;
+        return true;
+    }
+
+    bool feed(const uint8_t *data, size_t length)
+    {
+        if (length > maxRom + 128 * 1024 - total) return false;
+        total += length;
+        while (length) {
+            if (stage == Stage::Done) {
+                return std::all_of(data, data + length, [](uint8_t byte) { return byte == 0; });
+            }
+            const size_t take = std::min(length, need - used);
+            if (stage == Stage::Data) {
+                if (currentRom && !io.writeRom(io.context, data, take)) return false;
+            } else {
+                memcpy(field + used, data, take);
+            }
+            data += take;
+            length -= take;
+            used += take;
+            if (used != need) continue;
+            if (stage == Stage::Data) {
+                used = 0;
+                need = 76;
+                stage = Stage::Header;
+            } else if (!nextField()) {
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
+struct Decoder {
+    const AirDropArchiveIO &io;
+    Cpio cpio;
+    cf_infl_t *inflate = nullptr;
+    uint8_t *window[32768 / SegmentSize] = {};
+    uint32_t a = 1;
+    uint32_t b = 0;
+
+    ~Decoder()
+    {
+        free(inflate);
+        for (auto *segment : window) free(segment);
+    }
+
+    bool reserveWindow()
+    {
+        if (inflate) return true;
+        inflate = static_cast<cf_infl_t *>(malloc(sizeof *inflate));
+        if (!inflate) return false;
+        for (auto &segment : window) {
+            segment = static_cast<uint8_t *>(malloc(SegmentSize));
+            if (!segment) return false;
+        }
+        return true;
+    }
+
+    bool readExact(uint8_t *dst, size_t length)
+    {
+        while (length) {
+            const int count = io.read(io.context, dst, length);
+            if (count <= 0 || static_cast<size_t>(count) > length) return false;
+            length -= count;
+            dst += count;
+        }
+        return true;
+    }
+
+    static int readDeflate(void *context, uint32_t, uint8_t *dst, uint32_t size)
+    {
+        return static_cast<Decoder *>(context)->readExact(dst, size) ? 0 : -1;
+    }
+
+    static int emitDeflate(void *context, const uint8_t *data, uint32_t size)
+    {
+        auto &self = *static_cast<Decoder *>(context);
+        for (uint32_t i = 0; i < size; ++i) {
+            self.a += data[i];
+            if (self.a >= 65521) self.a -= 65521;
+            self.b += self.a;
+            if (self.b >= 65521) self.b -= 65521;
+        }
+        return self.cpio.feed(data, size) ? 0 : -1;
+    }
+};
+
+} // namespace
+
+AirDropArchiveResult AirDropReadArchive(const AirDropArchiveIO &io, uint32_t maxRom)
+{
+    using Result = AirDropArchiveResult;
+    Decoder decoder{io, {io, maxRom}};
+    uint8_t buffer[512];
+    int count = io.read(io.context, buffer, 1);
+    while (count == 1) {
+        if (!decoder.readExact(buffer + 1, 3)) return Result::Invalid;
+        const uint32_t header = be32(buffer);
+        if (header == 0) {
+            if (io.read(io.context, buffer, 1) != 0) return Result::Invalid;
+            count = 0;
+            break;
+        }
+        const uint32_t size = header & ~StoredFlag;
+        if (!size || size > RecordSize + 1024) return Result::Invalid;
+        if (header & StoredFlag) {
+            if (size > RecordSize) return Result::Invalid;
+            for (uint32_t remaining = size; remaining;) {
+                const size_t take = std::min<size_t>(remaining, sizeof buffer);
+                if (!decoder.readExact(buffer, take) || !decoder.cpio.feed(buffer, take)) return Result::Invalid;
+                remaining -= take;
+            }
+        } else {
+            if (size < 7 || !decoder.readExact(buffer, 2) ||
+                (buffer[0] & 15) != 8 || (buffer[0] >> 4) > 7 ||
+                ((buffer[0] << 8) | buffer[1]) % 31 || (buffer[1] & 0x20)) return Result::Invalid;
+            if (!decoder.reserveWindow()) return Result::NoMemory;
+            decoder.a = 1;
+            decoder.b = 0;
+            if (cf_inflate_stream(decoder.inflate, Decoder::readDeflate, Decoder::emitDeflate,
+                                  &decoder, size - 6, decoder.window, 11, RecordSize) ||
+                !decoder.readExact(buffer, 4) || be32(buffer) != ((decoder.b << 16) | decoder.a))
+                return Result::Invalid;
+        }
+        count = io.read(io.context, buffer, 1);
+    }
+    return count == 0 && decoder.cpio.stage == Cpio::Stage::Done ? Result::Ok : Result::Invalid;
+}

@@ -20,6 +20,13 @@ config NW_CARTFLASH_WIFI
         Off: only the USB route (`cart usb`, protocol CBU1) is in the build: no poll of the
         server, no question on SYSTEM > NETWORK, no download. That is the usb-cart firmware.
 
+config NW_AIRDROP
+    bool "Experimental AirDrop receiver"
+    depends on NW_CARTFLASH_WIFI && LWIP_IPV6 && MBEDTLS_TLS_SERVER_AND_CLIENT
+    default n
+    help
+        Enables an attended AirDrop receive session using the Chromatic's radio.
+
 config NW_DL_BENCH
     bool "TEST ONLY: `nw dlb`, a Wi-Fi download bench (lane wifidl1)"
     default n

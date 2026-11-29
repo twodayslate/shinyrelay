@@ -12,6 +12,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#if CONFIG_NW_AIRDROP
+#include "airdrop/receiver.h"
+#endif
+
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -567,6 +571,15 @@ OSD_Result_t Games_Draw(void *arg)
 {
     if (arg == NULL) return kOSD_Result_Err_NullDataPtr;
     lv_obj_t *const pScreen = (lv_obj_t *const)arg;
+#if CONFIG_NW_AIRDROP
+    if (NwAirDrop_Active())
+    {
+        const char *R[kRows] = { TR("GAMES"), "AIRDROP IN PROGRESS" };
+        const bool W[kRows] = { true };
+        Rows(pScreen, R, W);
+        return kOSD_Result_Ok;
+    }
+#endif
     if (!_Ctx.Held) { NW_LibHold(true); _Ctx.Held = 1; }
     {
         // lane share1: a share's page (started here, or still going) instead of this page's own rows
@@ -829,6 +842,9 @@ static void Move(int dir, int step)
 static OSD_Result_t OnCapture(const Button_t Button, const ButtonState_t State, void *arg)
 {
     (void)arg;
+#if CONFIG_NW_AIRDROP
+    if (NwAirDrop_Active()) return kOSD_Result_Ok;
+#endif
     if (State != kButtonState_Pressed) return kOSD_Result_Ok;
     switch ((View_t)_Ctx.View)
     {
@@ -886,6 +902,9 @@ static OSD_Result_t OnCapture(const Button_t Button, const ButtonState_t State, 
 OSD_Result_t Games_OnButton(const Button_t Button, const ButtonState_t State, void *arg)
 {
     (void)arg;
+#if CONFIG_NW_AIRDROP
+    if (NwAirDrop_Active()) return kOSD_Result_Ok;
+#endif
     if (State != kButtonState_Pressed) return kOSD_Result_Ok;
     if (_Ctx.PlayView) return Play_OnButton(Button, State, arg);
     if (Button == kButton_A && _Ctx.View == kV_Main)
