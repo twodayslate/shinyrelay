@@ -92,7 +92,9 @@ def chromatic_ports():
     except ImportError as exc:
         raise Error("Run setup to install the local ESP32 tools.") from exc
 
-    return [port.device for port in comports() if (port.vid, port.pid) == (0x374E, 0x0101)]
+    return [port.device for port in comports() if port.vid == 0x374E and
+            (port.pid in range(0x0101, 0x0109) or
+             (port.pid == 0x0100 and port.product == "Chromatic - Player XX"))]
 
 
 def serial_port(wait=0, allow_missing=False):
@@ -108,7 +110,7 @@ def serial_port(wait=0, allow_missing=False):
         time.sleep(0.25)
 
 
-def versions(port):
+def versions(port, attempts=3):
     from serial import Serial, SerialException
 
     try:
@@ -117,7 +119,7 @@ def versions(port):
             uart.rts = False
             uart.port = port
             uart.open()
-            for _ in range(3):
+            for _ in range(attempts):
                 uart.write(b"\r\nfwversion\r\n")
                 deadline = time.monotonic() + 0.8
                 while time.monotonic() < deadline:
@@ -382,6 +384,20 @@ def relay_fpga_ready(version):
     return bool(match and int(match[1]) >= 30)
 
 
+def verify_app_boot(data, backup):
+    expected = "v" + data[0x30:0x50].split(b"\x00", 1)[0].decode("ascii")
+    deadline = time.monotonic() + 18
+    while time.monotonic() < deadline:
+        port = serial_port(wait=3, allow_missing=True)
+        if port:
+            running = versions(port, attempts=4)
+            if running.get("mcu") == expected and relay_fpga_ready(running):
+                print(f"Running MCU {expected}, FPGA {running['fpga']}.")
+                return
+        time.sleep(0.5)
+    raise Error(f"Flash verification passed, but the expected firmware did not report a successful boot. Backup: {backup}")
+
+
 def install(args):
     app = asset(STOCK_APP) if args.official else args.image.resolve()
     data = app.read_bytes()
@@ -435,8 +451,9 @@ def install(args):
         port = serial_port(wait=10)
         matches_mac(port, mac)
         write_esp(port, esp_files, bootstrap=args.bootstrap)
-    print("Firmware write verified. " + ("Check the console firmware screen." if args.official
-                                         else "Open System > AirDrop on the Chromatic."))
+    verify_app_boot(data, backup)
+    print("Firmware verified. " + ("Check the console firmware screen." if args.official
+                                   else "Open System > AirDrop on the Chromatic."))
 
 
 def restore(args):

@@ -83,8 +83,10 @@ static uint32_t millis()
   return static_cast<uint32_t>(esp_timer_get_time() / 1000);
 }
 
-#define RING_SLOTS 8
+// The Chromatic has no ESP32 PSRAM. Keep enough heap for lwIP and TLS.
+#define RING_SLOTS 4
 #define SNAP_LEN   1600
+static constexpr size_t AwdlTaskStack = 4608;
 struct RawFrame {
   uint32_t rx_ts;    /* hardware rx timestamp (us)                            */
   int64_t  now_us;   /* esp_timer at callback entry, for TX-window conversion */
@@ -1823,7 +1825,7 @@ static esp_err_t awdl_netif_post_attach(esp_netif_t *netif, void *h) {
 }
 
 static esp_err_t awdl_netif_init(void) {
-  g_netif_txq = xQueueCreate(6, sizeof(NetifTxFrame));
+  g_netif_txq = xQueueCreate(3, sizeof(NetifTxFrame));
   if (!g_netif_txq) return ESP_ERR_NO_MEM;
   static esp_netif_inherent_config_t base = {};
   base.flags = (esp_netif_flags_t)(ESP_NETIF_FLAG_AUTOUP | ESP_NETIF_FLAG_MLDV6_REPORT |
@@ -2265,7 +2267,10 @@ esp_err_t awdl_begin(void) {
   g_proc_stopped = false;
   g_cad_stopped = false;
   g_ring = static_cast<RawFrame *>(calloc(RING_SLOTS, sizeof *g_ring));
-  if (!g_ring) return ESP_ERR_NO_MEM;
+  if (!g_ring) {
+    puts("airdrop: cannot allocate AWDL receive queue");
+    return ESP_ERR_NO_MEM;
+  }
   awdl_ring_init(&g_ring_cur, RING_SLOTS);
   awdl_winstate_init(&g_win);
   g_sel_pub.idx = -1;
@@ -2277,6 +2282,7 @@ esp_err_t awdl_begin(void) {
   awdl_tick_init(&g_tick, nullptr);
 
   if ((e = wifi_probe_init()) != ESP_OK) {
+    puts("airdrop: cannot start the AWDL Wi-Fi interface");
     awdl_end();
     return e;
   }
@@ -2303,7 +2309,8 @@ esp_err_t awdl_begin(void) {
   awdl_ll_of_mac(g_awdl_mac, g_ll);
 
   /* Frame path on core 1 at priority 3; the WiFi RX callback stays undisturbed on core 0. */
-  if (xTaskCreatePinnedToCore(proc_task, "awdl_proc", 8192, nullptr, 3, nullptr, 1) != pdPASS) {
+  if (xTaskCreatePinnedToCore(proc_task, "awdl_proc", AwdlTaskStack, nullptr, 3, nullptr, 1) != pdPASS) {
+    puts("airdrop: cannot allocate AWDL receive task");
     awdl_end();
     return ESP_ERR_NO_MEM;
   }
@@ -2313,15 +2320,19 @@ esp_err_t awdl_begin(void) {
   /* BEFORE awdl_netif_init(), see the note above. Priority 2 from a priority-1 caller
    * yields immediately, so the first cadence pass runs before this function returns --
    * which closes the window in which the published state is still its zeroed self. */
-  if (xTaskCreatePinnedToCore(awdl_cadence_task_fn, "awdl_cad", 8192, nullptr, 2,
+  if (xTaskCreatePinnedToCore(awdl_cadence_task_fn, "awdl_cad", AwdlTaskStack, nullptr, 2,
                               &g_cadence_task, 1) != pdPASS) {
+    puts("airdrop: cannot allocate AWDL transmit task");
     awdl_end();
     return ESP_ERR_NO_MEM;
   }
 #endif
 
   e = awdl_netif_init();
-  if (e != ESP_OK) awdl_end();
+  if (e != ESP_OK) {
+    puts("airdrop: cannot allocate the AWDL network interface");
+    awdl_end();
+  }
   return e;
 }
 

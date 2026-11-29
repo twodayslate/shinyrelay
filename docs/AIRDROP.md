@@ -52,8 +52,9 @@ the operation. The second backs up the ESP32 and writes the AirDrop app.
 The installer checks the Chromatic's USB identity, ESP32 model and revision,
 flash capacity and ID, FPGA model and flash ID, and ESP32 boot security
 settings. It verifies that the USB interfaces belong to the same console and
-validates the backup before writing. Pass `--sha256` with the release checksum
-to require an exact match for the app image.
+validates the backup before writing. After flashing, it checks that the expected
+firmware boots. Pass `--sha256` with the release checksum to require an exact
+match for the app image.
 
 For a first install from stock firmware or an older layout, use `--bootstrap`.
 The bootstrap reads the FPGA flash twice and compares the copies. It then
@@ -69,7 +70,7 @@ internal game data.
 
 Once the write completes, open **System → AirDrop**. The installer uses
 `mcu/build/airdrop/mcu_fw.bin` by default. On a fresh checkout, download
-`mcu_fw.bin` from the [AirDrop prerelease](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.1)
+`mcu_fw.bin` from the [AirDrop prerelease](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.2)
 and place it there, or pass `--image /path/to/mcu_fw.bin` to each install command.
 You can also build it with the command below. Use `install --official` for the
 cached public Shiny Relay release.
@@ -106,11 +107,12 @@ The image is `mcu/build/airdrop/mcu_fw.bin`. The build uses the Shiny Relay
 Wi-Fi install partition layout. See the generated `flasher_args.json` for
 the layout.
 
-The ESP32 cross-build and the DvZip/CPIO decoder have been checked. Physical
-Chromatic testing is pending, including share-sheet discovery, TLS
-interoperability, radio timing, and available heap during a transfer. The
-receiver uses the nearby-device mode with a temporary certificate and local
-approval. Contacts Only and Bluetooth wake-up are outside this build.
+The ESP32 cross-build and the DvZip/CPIO decoder have been checked. The app-only
+USB install, reboot, and AirDrop listener start and stop passed on a physical
+Chromatic with FPGA 18.36. Discovery from an Apple device and a complete file
+transfer still need testing. The receiver uses the nearby-device mode with a
+temporary certificate and local approval. Contacts Only and Bluetooth wake-up
+are outside this build.
 
 ## Test the archive reader on a host
 

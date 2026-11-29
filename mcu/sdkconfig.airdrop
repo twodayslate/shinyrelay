@@ -2,3 +2,5 @@
 CONFIG_NW_AIRDROP=y
 CONFIG_LWIP_IPV6=y
 CONFIG_MBEDTLS_TLS_SERVER_AND_CLIENT=y
+# Share the heap with LVGL so its fixed 32 KiB pool does not exhaust DRAM at boot.
+CONFIG_LV_MEM_CUSTOM=y
