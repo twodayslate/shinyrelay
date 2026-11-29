@@ -150,6 +150,16 @@ int main()
         assert(truncated.decode() == AirDropArchiveResult::Invalid);
     }
 
+    const Bytes repeated(128 * 1024, 0xD7);
+    Bytes shortMatches;
+    addEntry(shortMatches, "./repeat.gbc", 0100000, repeated);
+    addEntry(shortMatches, "TRAILER!!!", 0, {});
+    const Bytes shortMatchBody = encode(shortMatches, true);
+    Fixture cachedHistory{shortMatchBody};
+    cachedHistory.failHistoryRead = true;
+    assert(cachedHistory.decode() == AirDropArchiveResult::Ok && cachedHistory.rom == repeated);
+    assert(cachedHistory.historyReads == 0);
+
     Bytes duplicate = archive;
     addEntry(duplicate, "./second.gb", 0100000, rom);
     addEntry(duplicate, "TRAILER!!!", 0, {});

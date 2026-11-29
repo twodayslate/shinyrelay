@@ -24,7 +24,8 @@ peers and is replying to discovery queries.
   4 MiB ISSI IS29GL032 flash. With this firmware running, the ROM transfer
   and cartridge install require neither a USB cable nor an SD card. Select
   **Cartridge** before listening. The console receives and checks the entire
-  ROM before showing **OVERWRITE CARTRIDGE?**. Press **A** on that screen to
+  ROM, with a separate verification percentage, before showing
+  **OVERWRITE CARTRIDGE?**. Press **A** on that screen to
   replace the game, or **B** to cancel.
 
   The console checks the flash ID, command set, and erase geometry before
@@ -138,6 +139,13 @@ retry before the console appears. A 32 KiB homebrew ROM transferred from Finder
 to **Play Now** with the Mac's Wi-Fi on Auto. Saving to the device library and
 SD card still needs end-to-end testing. The receiver uses the nearby-device
 mode with a temporary certificate and local approval.
+
+A physical Chromatic received a 4 MiB diagnostic ROM over AWDL, verified it
+in FPGA RAM, and reached the cartridge overwrite prompt. The test canceled
+there and the cartridge writer recorded zero writes. The DevDay flash writer
+passed a host simulation, including model and protection checks, a failed
+journal, and a complete 4 MiB write and readback. Finder with a 4 MiB ROM and
+the first physical cartridge write still need end-to-end verification.
 
 ## Test the archive reader on a host
 

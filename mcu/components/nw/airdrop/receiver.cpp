@@ -856,7 +856,11 @@ bool verifyStagedCartridge(const AirDropGame &game)
     uint8_t block[1024];
     for (uint32_t off = 0; off < game.size; off += sizeof block) {
         const uint32_t bytes = std::min<uint32_t>(sizeof block, game.size - off);
-        if (CfRc_PsramRead(CF_RC_ROM_BASE + off, block, bytes)) return false;
+        const int error = CfRc_PsramRead(CF_RC_ROM_BASE + off, block, bytes);
+        if (error) {
+            printf("airdrop: staged ROM read failed at %lu (%d)\n", static_cast<unsigned long>(off), error);
+            return false;
+        }
         cf_sha256_update(&hash, block, bytes);
         cartridgeProgress = (100u * (off + bytes)) / game.size;
     }
@@ -880,6 +884,8 @@ AirDropSaveResult saveToCartridge(const AirDropGame &game)
         CfRc_RamRelease();
         return Result::Failed;
     }
+    printf("airdrop: verified %lu staged ROM bytes; awaiting cartridge overwrite confirmation\n",
+           static_cast<unsigned long>(game.size));
     const int64_t deadline = esp_timer_get_time() + 60 * Second;
     snprintf(cartridgeTitle, sizeof cartridgeTitle, "%s", game.title);
     cartridgeProgress = 0;
@@ -978,6 +984,8 @@ int command(int argc, char **argv)
         const auto current = state.load();
         printf("airdrop: state %d, largest heap block %zu\n", int(current),
                heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        if (current == AirDropReceiving || (toCartridge() && (current == AirDropSaving || current == AirDropWritingCartridge)))
+            printf("airdrop: progress %d%%\n", NwAirDrop_Progress());
         if (current == AirDropApproved || current == AirDropListening || current == AirDropPending || current == AirDropReceiving) {
             struct AwdlStatus link;
             awdl_status_read(&link);

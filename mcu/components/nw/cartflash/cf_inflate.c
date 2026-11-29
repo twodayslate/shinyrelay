@@ -127,6 +127,10 @@ static HOT int emit_segment(cf_infl_t *s)
         const uint32_t base = s->out_pos - CF_INFL_STREAM_SEGMENT;
         const uint8_t *data = s->history->output;
         if (s->history->write(s->u, base & (CF_INFL_STREAM_WINDOW - 1u), data)) return -13;
+        /* A short match crossing a segment boundary can use the bytes that
+           are already here instead of refilling the FPGA read window. */
+        memcpy(s->history->previous, data, CF_INFL_STREAM_SEGMENT);
+        s->previous_segment = base;
         return s->emit(s->u, data, CF_INFL_STREAM_SEGMENT);
     }
 #endif
