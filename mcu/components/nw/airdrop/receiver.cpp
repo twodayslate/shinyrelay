@@ -154,6 +154,7 @@ struct Connection {
     mbedtls_ssl_context ssl;
     int64_t deadline;
     int64_t handshakeWork = 0;
+    int readError = 0;
     uint8_t buffer[1024];
     size_t pending = 0;
     size_t offset = 0;
@@ -244,6 +245,7 @@ struct Connection {
                 if (!waitForIo(count)) return -1;
             } while (count == MBEDTLS_ERR_SSL_WANT_READ || count == MBEDTLS_ERR_SSL_WANT_WRITE);
             if (count <= 0) {
+                readError = count;
                 if (count != 0 && count != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
                     printf("airdrop: TLS read failed (%d), largest heap block %zu\n", count,
                            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
@@ -542,6 +544,16 @@ struct Receiver {
             inet_ntop(AF_INET6, &peer.sin6_addr, address, sizeof address);
             printf("airdrop: request from %s. Use airdrop accept to receive it.\n", address);
             conn.deadline = std::min(until, esp_timer_get_time() + 25 * Second);
+            // Keep reading while the prompt is up. The sender can finish its
+            // request, and queued TCP data does not occupy RAM during approval.
+            if (!body.drain()) {
+                receiveError = conn.readError == MBEDTLS_ERR_SSL_ALLOC_FAILED ?
+                    "RECEIVER OUT OF MEMORY" : "SENDER CONNECTION LOST";
+                printf("airdrop: approval metadata incomplete after %lu bytes (TLS %d)\n",
+                       static_cast<unsigned long>(body.consumed), conn.readError);
+                return false;
+            }
+            printf("airdrop: approval metadata received (%lu bytes)\n", static_cast<unsigned long>(body.consumed));
             while (state == AirDropPending && conn.active()) vTaskDelay(pdMS_TO_TICKS(25));
             if (state != AirDropApproved || !conn.active()) {
                 receiveError = "APPROVAL TIMED OUT";
@@ -550,11 +562,9 @@ struct Receiver {
                 return false;
             }
             conn.deadline = esp_timer_get_time() + HandshakeTimeout;
-            // Consume the full Ask body before parsing an Upload on this stream.
-            if (!body.drain() || !identity(conn, false, !req.close)) {
+            if (!identity(conn, false, !req.close)) {
                 receiveError = "SENDER CONNECTION LOST";
-                printf("airdrop: could not finish approval (%lu/%lu metadata bytes)\n",
-                       static_cast<unsigned long>(body.consumed), static_cast<unsigned long>(req.length));
+                puts("airdrop: could not send approval response");
                 return false;
             }
             permitted = peer;
