@@ -1,0 +1,846 @@
+## Japanese (lane jpmenu1). One line: ENGLISH ID <TAB> JAPANESE. "=" keeps the English as it is; no line / no text = shows English.
+## Katakana for loan words, hiragana mostly, kanji where they read better; names stay Latin: SHINY RELAY, WI-FI, CHROMATIC, SHINYRELAY.COM.
+## A row of a page is at most 8 full-width characters (the panel is 71 px wide); a menu item at most 6. tools/check_l10n.py checks.
+#lang	ja
+#id	1
+#name	日本語
+#font	fonts/misaki_gothic.bdf
+LINKED  %s	リンク %s
+AUTO	オート
+NEARBY	ちかく
+ONLINE	オンライン
+OFF	オフ
+VIA  INTERNET	ネット経由
+NO  ROUTER  CH %u	ルーターなし CH %u
+NO  WI-FI  SET	WI-FI未設定
+STANDBY	待機中
+CONNECTING	接続中
+NO  PARTNER	あいてなし
+PARTNER  FOUND	あいて発見
+BUSY	ビジー
+CONNECTED	接続済み
+NO  NETWORK  SET	ネット未設定
+NOT  IN  USE	未使用
+NOT  JOINED	未接続
+NOT  IN  RANGE	圏外
+JOINING	接続中
+NOT  PAIRED	未ペアリング
+NEARBY  ONLY	ちかくだけ
+LINK  OFF	リンクなし
+LAN  PARTNER	LANのあいて
+NO  SUCH  ROOM	ルームがない
+ROOM  FULL	満員
+REFUSED	拒否された
+GETTING  TICKET	チケット取得中
+WAITING  PARTNER	あいて待ち
+PARTNER  DIRECT	あいてと直結
+PARTNER  RELAY	あいてと中継
+ROOM %s %ums	ルーム%s %ums
+ROOM %s	ルーム%s
+WRONG  PASSWORD	パスワード違い
+NETWORK  NOT  FOUND	ネット見つからず
+NETWORK  REFUSED  US	ネットが拒否
+NO  IP  ADDRESS	IPなし
+NO  ANSWER	応答なし
+COULD  NOT  JOIN	接続失敗
+NO  INTERNET	ネットなし
+SERVER  ERROR	サーバーエラー
+CODE  EXPIRED	コード期限切れ
+DENIED	拒否
+STARTING	開始中
+READING  CART	カセット読込中
+GETTING  READY	準備中
+PATCHING	パッチ適用中
+FINISHING  UPDATE	仕上げ中
+INSTALLING	インストール中
+KEEP  IT  ON|DO  NOT  TURN  IT  OFF	電源を切らずに|お待ちください
+UPDATE  DONE	アップデート完了
+TURN  IT  OFF  AND|ON  TO  FINISH	電源を切って|入れなおして完了
+NOT  BACKED  UP|NO  CART  IN  THE  SLOT	バックアップ失敗|カセットなし
+NOT  BACKED  UP|CHROMATIC  IS  BUSY	バックアップ失敗|本体が処理中
+NOT  BACKED  UP|NOT  ENOUGH  MEMORY	バックアップ失敗|メモリ不足
+NOT  BACKED  UP	バックアップ失敗
+NOT  BACKED  UP|NO  GAME  ON  THE  CART	バックアップ失敗|ゲームなし
+NOT  BACKED  UP|CARD  WRITE  FAILED	バックアップ失敗|カード書込失敗
+GAME  BACKED  UP|ITS  SAVE  WAS  NOT	バックアップ完了|セーブは失敗
+THE  GAME  IS  ON  CARD	ゲームはカード内
+NOT  WRITTEN|TRY  AGAIN	書込み失敗|もう一度
+NOT  WRITTEN|CART  NOT  READY	書込み失敗|カセット未準備
+NOT  WRITTEN|THE  WRITE  STOPPED	書込み失敗|書込みを中止
+CART  WRITTEN|ITS  SAVE  WAS  KEPT	書込み完了|セーブはそのまま
+NOT  WRITTEN|NO  CART  IN  THE  SLOT	書込み失敗|カセットなし
+NOT  WRITTEN|CHROMATIC  IS  BUSY	書込み失敗|本体が処理中
+NOT  WRITTEN|	書込み失敗|
+NOT  WRITTEN|CANNOT  READ  IT	書込み失敗|読めません
+NOT  WRITTEN|TOO  BIG  FOR  A  CART	書込み失敗|容量オーバー
+BACKING  UP  FIRST	先にバックアップ
+NOT  WRITTEN|THE  BACKUP  FAILED	書込み失敗|バックアップ失敗
+NOT  KEPT	保存失敗
+PACKING  IT	圧縮中
+KEEPING  IT	保存中
+NOT  ENOUGH  ROOM|DELETE  ONE  FIRST	空きなし|先に1つ削除
+16  GAMES  KEPT|DELETE  ONE  FIRST	16本保存済み|先に1つ削除
+DELETE  ONE  FIRST	先に1つ削除
+IT  CANNOT  PLAY  HERE	この本体では不可
+TRY  AGAIN	もう一度
+ITS  SAVE	セーブデータ
+GAME  KEPT|ITS  SAVE  WAS  NOT	保存完了|セーブは失敗
+READING  THE  CART	カセットを読込中
+NOT  COPIED	コピー失敗
+COPYING	コピー中
+NOT  COPIED|TRY  AGAIN	コピー失敗|もう一度
+COPIED  TO  THE  CARD|	カードにコピー|
+SENDING  THE  SAVE	セーブ送信中
+NOT  WRITTEN	書込み失敗
+WRITING	書込み中
+CARTRIDGE  WRITTEN|OLD  GAME  ON  CARD	書込み完了|元はカード内
+CARTRIDGE  WRITTEN|ITS  SAVE  WAS  KEPT	書込み完了|セーブはそのまま
+NOT  DONE|	失敗|
+NOT  DONE|TRY  AGAIN	失敗|もう一度
+WILL  NOT  START	起動しない
+MAY  NOT  RUN	動かないかも
+SAVE  TOO  BIG	セーブが大きすぎ
+NO  CLOCK	時計なし
+YOUR  CART	あなたのカセット
+A GAME	ゲーム
+UPDATE  THIS|CHROMATIC  FIRST	先にCHROMATICを|アップデート
+NO  CONNECTION|TRY  AGAIN	接続できません|もう一度
+NOT  REGISTERED|TRY  AGAIN  LATER	未登録です|あとでもう一度
+TOO  MANY  TRIES|WAIT  A  MINUTE	回数オーバー|1分後にもう一度
+SERVER  BUSY|TRY  AGAIN  LATER	サーバー混雑|あとでもう一度
+THE  SAVE  IS  ON|THE  CARTRIDGE	セーブはカセット|の中です
+ON  THE  CARTRIDGE|	カセット内|
+INSTALLED	インストール完了
+NOT  INSTALLED	インストール失敗
+SAVE  IT  ON|THE  WEBSITE	ウェブで保存|してください
+BACKED  UP	バックアップ完了
+BACKUP  STOPPED	バックアップ中止
+PLAYING	プレイ中
+NOT  PLAYING	遊べません
+PLAY  IT  FROM|SYSTEM  >  GAMES	遊ぶには|SYSTEM>ゲーム
+ON  CHROMATIC	本体内
+FROM  THE  CARD|	カードから|
+ON  THE  CARD	カード内
+NOT  ON  THE  CARD	カード保存失敗
+WITH  ITS  SAVE|	セーブつき|
+WITH  ITS  SAVE.|PLAY  IT  FROM  GAMES	セーブつき|ゲームから起動可
+PLAYING  NOW	プレイ中
+NOT  KEPT|	保存なし|
+ON  THE  CARTRIDGE|WITH  ITS  SAVE	カセット内|セーブつき
+IN  SAVES  ON|THE  CARD	カードの|セーブ置き場
+SAVE  ON  THE  CARD	セーブはカード内
+NO  WI-FI|SET  UP  WI-FI  FIRST	WI-FIなし|先にWI-FI設定
+NO  WI-FI|CHECK  THE  NETWORK	WI-FIなし|ネットを確認
+SERVER  ERROR|TRY  AGAIN  LATER	サーバーエラー|あとでもう一度
+THE  SEND  EXPIRED|SEND  IT  AGAIN	送信期限切れ|再送してください
+THE  GAME  DID|NOT  ARRIVE	ゲームが|届きませんでした
+BATTERY  LOW|CHARGE,  SEND  AGAIN	電池残量わずか|充電して再送
+THE  WEBSITE|STOPPED  IT	ウェブ側で|中止されました
+THE  CART  DID|NOT  READ	カセットを|読めません
+NOT  ENOUGH  MEMORY|RESTART,  TRY  AGAIN	メモリ不足|再起動して再試行
+NOT  STOCK  TETRIS|OR  PARTY  BATTLE	純正カセットでは|ありません
+THE  CART  HAS|THIS  ALREADY	カセットに|すでにあります
+THE  PATCH  DID|NOT  CHECK  OUT	パッチの確認に|失敗しました
+NO  CARD  THAT|TAKES  IT	入れられる|カードなし
+THE  CARD  IS  FULL|	カードがいっぱい|
+THE  CARD  DID|NOT  TAKE  IT	カードに|書けません
+NO  ROOM:  DELETE|A  GAME  FIRST	空きなし:先に|ゲームを削除
+TOO  BIG  FOR|THE  CARD	カードには|大きすぎ
+TOO  BIG  FOR|CHROMATIC	CHROMATICには|大きすぎ
+THE  GAME  DOES|NOT  FIT  THIS  CART	このカセットに|入りません
+CHROMATIC  CANNOT|PLAY  THIS  GAME	CHROMATICで|遊べません
+IT  COULD  NOT  BE|KEPT:  SEND  AGAIN	保存失敗|再送してください
+THE  GAME  DID|NOT  CHECK  OUT	ゲームの確認に|失敗しました
+NOT  ENOUGH  MEMORY|RESTART,  SEND  AGAIN	メモリ不足|再起動して再送
+IT  DID  NOT  START|RESTART,  SEND  AGAIN	起動しません|再起動して再送
+TURN  PATCHES  OFF|SEND  IT  AGAIN	パッチをオフに|して再送
+THIS  CART  IS|WRITE  PROTECTED	カセットは|書込み禁止
+WRITE  TEST  FAILED|NOTHING  ERASED	書込テスト失敗|消去はなし
+THIS  CART  CANNOT|BE  WRITTEN	カセットに|書込めません
+THE  CART  WRITE|STOPPED	書込みが|止まりました
+BUSY  RETRYING	ビジー再試行
+RESUMING	再開中
+BACKED  UP:  WAITING	保存済み:待機中
+TRYING  AGAIN  SOON	まもなく再試行
+UPDATE  DID  NOT  START	アップデート不可
+UPDATED	アップデート完了
+SHINY  RELAY  IS|UP  TO  DATE	SHINY RELAYは|最新です
+THE  OLD  VERSION|IS  BACK	前のバージョンに|戻りました
+BUILD  INSTALLED	インストール完了
+YOUR  CUSTOM  BUILD|RUNS  NOW	カスタムビルドを|実行中です
+UPDATE  OVER  USB	USBでアップデート
+THIS  CHROMATIC|NEEDS  IT  ONCE	このCHROMATICは|1回必要です
+NOT  NOW	いまはできません
+A  CART  JOB  IS|RUNNING	カセット作業中|です
+NO  CONNECTION	接続できません
+NOT  AVAILABLE|YET	まだ|使えません
+CANCELLED	中止しました
+NOTHING  CHANGED|	変更なし|
+NO  WI-FI	WI-FIなし
+SET  UP  WI-FI  FIRST	先にWI-FI設定
+CHECK  THE  NETWORK	ネットを確認
+NOT  LINKED	未リンク
+LINK  IT  AGAIN|IN  ONLINE	オンラインで|もう一度リンク
+CHECK  FAILED	確認に失敗
+UPDATE  FIRST	先にアップデート
+USE  UPDATE,  THEN|CHECK  HERE  AGAIN	アップデート後に|もう一度確認
+ALREADY  INSTALLED	インストール済み
+THIS  BUILD  RUNS|NOW	このビルドが|実行中です
+NO  BUILD  WAITING	待機ビルドなし
+SEND  ONE  FROM|SHINYRELAY.COM	ビルドの送信元:|SHINYRELAY.COM
+INSTALL  OVER  USB	USBでインストール
+IT  CHANGES  THE|FLASH  LAYOUT	フラッシュ配置が|変わるため
+UP  TO  DATE	最新です
+SHINY  RELAY  HAS|NO  UPDATE  NOW	SHINY RELAYの|アップデートなし
+IT  NEEDS  A  NEW|CONSOLE  CHIP	新しい本体チップ|が必要です
+DOWNLOAD  FAILED	ダウンロード失敗
+IT  DID  NOT|CHECK  OUT	確認に|失敗しました
+NOT  AVAILABLE|ANY  MORE	もう|使えません
+UPDATE  GONE	アップデート消失
+CHECK  AGAIN|	もう一度確認|
+UPDATE  FAILED	アップデート失敗
+CHECKING	確認中
+MAPPER	=
+NO  GAME  KEPT	ゲームなし
+CANNOT  READ	読めません
+THE  GAME	ゲームを
+THE  GAME  IS	ゲームが
+THE  GAME  WAS	ゲームが
+DAMAGED	こわれています
+REPLACED	入れ替わりました
+CANNOT  PLAY  IT	遊べません
+IT  DID  NOT  START	起動しません
+LOADING  FAILED	読込み失敗
+NO  CARD	カードなし
+PUT  THE  CARD  BACK	カードを再挿入
+NOT  ENOUGH	足りません
+MEMORY	メモリ
+NO  SUCH  GAME	該当ゲームなし
+NOT  COPIED|CARD  NOT  READY	コピー失敗|カード未準備
+NOT  COPIED|CARD  WRITE  FAILED	コピー失敗|カード書込失敗
+NOT  COPIED|THE  CARD  IS  FULL	コピー失敗|カードがいっぱい
+GAME  COPIED|ITS  SAVE  WAS  NOT	コピー完了|セーブは失敗
+NOT  KEPT:  NO  ROOM	保存不可:空きなし
+NO  SAVE	セーブなし
+CARD  OUT:  SAVE  KEPT	カードなし:本体に保存
+SAVED  ON  THE  CARD	セーブをカードに
+SAVE  KEPT  IN  UNIT	セーブは本体内
+SAVE  READY	セーブ準備OK
+NO  CHROMATIC  WITH	そのコードの
+THAT  CODE  NEARBY	CHROMATICなし
+THE  OTHER  ONE	あいて
+YOU  SAID  NO	受取を断りました
+SAID  NO	断りました
+IS  BUSY	ビジーです
+WENT  OUT  OF  REACH	圏外になりました
+STOPPED	中止しました
+THE  GAME  COULD	ゲームを
+NOT  BE  READ	読めません
+NOT  ENOUGH  ROOM	空きがありません
+HAS  NO  ROOM	空きがありません
+IT  COULD  NOT	ゲームを
+COULD  NOT  KEEP  IT	保存失敗
+BE  KEPT	保存できません
+IT  DID  NOT  ARRIVE	全部は届かず
+WHOLE:  TRY  AGAIN	もう一度
+NO  ANSWER  FROM	応答なし:
+THE  RADIO  DID  NOT	電波が出ず
+START:  TRY  AGAIN	もう一度
+ON  THAT  CHROMATIC	あいての本体で
+IT  DID  NOT  WORK	うまくいかず
+KEPT	保存済み
+FULL	満杯
+NONE	なし
+LOCKED	ロック
+TOO  BIG	大きすぎ
+WITH  ITS  SAVE	セーブつき
+PLAY  IT  FROM  GAMES	ゲームから起動可
+BE  PUT  ON  THE  CARD	カードに置けず
+NO  CARTRIDGE  IN	カセットが
+THE  SLOT	入っていません
+IT  IS  ON  THAT	ゲームは
+IT  PLAYS  ON  THAT	いま遊べるのは
+CHROMATIC  NOW	あいての本体内
+CHROMATIC'S  CARD	あいてのカード内
+NOT  ENOUGH  MEMORY	メモリ不足
+TURN  IT  OFF  AND  ON	本体を再起動
+SAVED|IT  IS  IN  MY  GAMES|ON  YOUR  ACCOUNT	保存しました|マイゲームの中|アカウント内です
+ALREADY  SAVED|THIS  SAVE  IS|IN  MY  GAMES	保存済み|このセーブは|マイゲーム内
+NOT  SAVED|THIS  GAME  HAS  NO|SAVE  YET	保存失敗|このゲームには|セーブなし
+NOT  SAVED|COULD  NOT  READ|THE  SAVE	保存失敗|セーブが|読めません
+NOT  SAVED|NO  CONNECTION|CHECK  THE  WI-FI	保存失敗|接続できません|WI-FIを確認
+NOT  SAVED|NOT  ENOUGH  MEMORY|TRY  AGAIN	保存失敗|メモリ不足|もう一度
+NOT  SAVED|PAIR  FIRST  IN|SYSTEM  >  ONLINE	保存失敗|先にペアリング|SYSTEM>オンライン
+NOT  SAVED|8  SAVES  KEPT.|DELETE  ONE  ONLINE	保存失敗|セーブは8つまで|ネットで1つ削除
+NOT  SAVED|MY  GAMES  IS  FULL|DELETE  A  GAME	保存失敗|マイゲームが満杯|ゲームを削除
+NOT  SAVED|THIS  SAVE  IS|TOO  BIG	保存失敗|このセーブは|大きすぎ
+NOT  SAVED|TOO  MANY  TRIES|WAIT  A  MINUTE	保存失敗|回数オーバー|1分後にもう一度
+NOT  SAVED|NOT  AVAILABLE  YET|TRY  LATER	保存失敗|まだ使えません|あとで再試行
+NOT  SAVED|THE  SAVE  DID  NOT|ARRIVE  WHOLE	保存失敗|セーブが全部は|届きません
+NOT  SAVED|TOOK  TOO  LONG|TRY  AGAIN	保存失敗|時間切れ|もう一度
+NOT  SAVED|CHROMATIC  IS  BUSY|TRY  LATER	保存失敗|本体が処理中|あとで再試行
+NOT  SAVED|STOP  THE  GAME|FIRST	保存失敗|先にゲームを|止めてください
+NOT  SAVED|NO  WI-FI  SAVED|SYSTEM  >  NETWORK	保存失敗|WI-FI未登録|ネットワークへ
+NOT  SAVED|SERVER  BUSY|TRY  AGAIN  LATER	保存失敗|サーバー混雑|あとでもう一度
+NEEDS  FPGA  18.21	FPGA 18.21が必要
+GAME  ONLINE	ゲームオンライン
+GAME  CONNECTING	ゲーム接続中
+READY	準備OK
+%lu  REQUESTS	%lu 回リクエスト
+ALLOW ALL DIRECTIONS	ななめあり
+IGNORE DIAGONALS	ななめなし
+BRIGHTNESS	あかるさ
+MENU + L/R ON DPAD	MENU+十字左右
+PALETTE / COLOR TEMP	パレット/色温度
+MENU + U/D ON DPAD	MENU+十字上下
+RESET EMULATION	エミュリセット
+MENU + B + A + START + SELECT	MENU+B+A+START+SELECT
+CYCLE PALETTE (GB)	パレット切替(GB)
+ADJUST COLOR TEMP (GBC)	色温度調整(GBC)
+HOT KEYS	ホットキー
+RAW COLOR	補正なし
+CORRECTED COLOR	色補正あり
+ON                     1:1	オン                     1:1
+ALWAYS SHOW	常に表示
+BLINK	点滅
+HIDE	かくす
+CLASSIC	従来
+SMOOTH	なめらか
+DEFAULT	ふつう
+BROWN	ちゃいろ
+BLUE	あお
+PASTEL	パステル
+GREEN	みどり
+RED	あか
+DARK BLUE	こいあお
+ORANGE	オレンジ
+DARK GREEN	こいみどり
+DARK BROWN	こいちゃ
+GRAYSCALE	グレー
+YELLOW	きいろ
+NEGATIVE	ネガ
+DMG1: GAMEBOY	DMG1:GB
+DMG2: GAMEBOY	DMG2:GB
+SILENT MODE	サイレント
+FRAME BLEND	フレーム合成
+LCD COLOR CORR.	液晶色補正
+STREAMING	配信
+TRANSITIONS	画面切替
+LOW BATTERY	電池低下
+D-PAD	十字キー
+HK: BRIGHTNESS	HK:あかるさ
+HK: PAL/COLOR TEMP	HK:パレット
+HK: RESET EMU	HK:リセット
+COLOR TEMP	色温度
+FIRMWARE	ファーム
+PLAYER #	プレイヤー#
+LINK  CABLE	通信ケーブル
+WI-FI	=
+CLOCK	時計
+NETWORK	ネットワーク
+GAMES	ゲーム
+GET  GAMES	ゲーム入手
+DOWNLOAD	ダウンロード
+UPDATE	アップデート
+CUSTOM	カスタム
+LANGUAGE	=
+SERIAL #	シリアル#
+NEUTRAL	ふつう
+WARM 1	あたたか1
+WARM 2	あたたか2
+WARM 3	あたたか3
+WARM 4	あたたか4
+WARM 5	あたたか5
+YOUR GAME DOES\nNOT SUPPORT\nCOLOR PALETTES	このゲームは\nパレット\n非対応です
+HOTKEY	ホットキー
+POWER SAVE MODE ON,\nREPLACE BATTERIES.	省電力モード中\n電池を交換
+SYSTEM    INFO	システム情報
+NOW  %s	いま %s
+GETTING  A  CODE...	コードを取得中
+B:  CANCEL	B:やめる
+ON  THE  WEB  OPEN	ウェブで開く
+SIGN  IN  AND  ENTER	ログインして入力
+LINKING  FAILED	リンク失敗
+A:  TRY  AGAIN	A:もう一度
+B:  BACK	B:戻る
+B:  BACK  TO  OFFICIAL	B:公式に戻す
+ID  %s	ID %s
+CUSTOM  FIRMWARE	カスタムファーム
+A  BUILD  IS  READY	ビルド準備OK
+A:  SEE  IT	A:見る
+SEND  A  BUILD  FROM	ビルドの送信元:
+A:  CHECK  FOR  BUILD	A:ビルド確認
+MAKE  YOUR  OWN  AT	自作はこちら
+NOT  LINKED  YET	まだリンクなし
+A:  LINK  THIS	A:リンクする
+CHROMATIC	=
+NOT  STARTED	開始できず
+SOMETHING  ELSE  IS	ほかの作業が
+RUNNING:  WAIT	動作中:お待ちを
+A:  OK	A:OK
+THE  LINK  PAUSES	リンクは
+UNTIL  IT  IS  DONE	一時停止します
+%u  MIN  LEFT	あと%u分
+A  GAME  CAME	ゲーム到着
+YOUR  CODE	あなたのコード
+TYPE  IT  AT	入力はこちら
+WAITING  FOR  A  GAME	ゲーム待ち
+NO  GAME  CAME	ゲームは届かず
+A:  NEW  CODE	A:新コード
+GAME  ARRIVED	ゲーム到着
+BATTERY  LOW	電池残量わずか
+CHARGE  IT  TO	充電後に
+INSTALL	インストール
+A:  INSTALL  ANYWAY	A:すぐインストール
+BACKING  UP	バックアップ中
+KEEP  IT  ON  AND	電源は入れたまま
+NEAR  WI-FI	WI-FIの近くで
+B:  STOP	B:止める
+LOW  BATTERY:  KEEP	電池少:入れた
+IT  ON  NEAR  WI-FI	まま近くで
+A:  NEXT  GAME	A:次のゲーム
+B:  DONE	B:おわり
+INSTALL  NOT	インストール
+FINISHED	未完了です
+CART  WILL  NOT	カセットは
+START  UNTIL  DONE	終わるまで動かず
+A:  RESUME	A:続ける
+RECEIVE  A  GAME	ゲームを受信
+SEND  ONE  FROM	送信元は
+OR  SHARE  ONE  FROM	またはほかの
+IT  REPLACES  THE	置き換えます:
+A  CHROMATIC  NEARBY	CHROMATICから
+GAME  AND  SAVE	今のゲーム/セーブ
+A:  RECEIVE  GAME	A:ゲームを受信
+B:  FROM A CHROMATIC	B:CHROMATICから
+PLAY	プレイ
+STOP  PLAYING	プレイ停止
+BACK  UP  TO  CARD	バックアップ
+KEEP  ON  CHROMATIC	本体に保存
+COPY  TO  CARD	カードにコピー
+WRITE  TO  CARTRIDGE	カセットに書込
+SHARE	シェア
+SAVE  TO  MY  GAMES	マイゲームに保存
+DELETE	削除
+CARTRIDGE  GAME	カセットのゲーム
+CARTRIDGE:	カセット:
+ON  CHROMATIC:	本体内:
+CARD:	カード:
+    READING...	    読込中
+    STILL  LOOKING...	    まだ検索中
+    NO  GAMES  YET	    ゲームなし
+    READING  %d%%	    読込%d%%
+NO  CARD  IN	カードなし
+BACK  TO  THE|CARTRIDGE	カセットに|戻ります
+THE  CARTRIDGE|IS  PLAYING  NOW	カセットが|プレイ中です
+STOPPED|ITS  SAVE  IS  KEPT	停止しました|セーブは残ります
+NOT  NOW|SOMETHING  ELSE  IS|RUNNING:  WAIT	いまはできません|ほかの作業が|動作中:お待ちを
+THE  CARTRIDGE	カセット
+NOT  SENT|NOT  ENOUGH  MEMORY|TURN  IT  OFF  AND  ON	送れません|メモリ不足|本体を再起動
+FREE:  ON  CHROMATIC  %s,  CARD  %s	空き 本体%s カード%s
+FREE:  ON  CHROMATIC  %s,  NO  CARD	空き 本体%s カードなし
+FREE  ON  THE  CARD:  %s	カードの空き %s
+WRITING  THE  CART	カセットに書込中
+COPYING  TO  CARD	カードにコピー中
+SAVING  ONLINE	ネットに保存中
+WORKING	作業中
+DONE|	おわりました|
+NOT  DELETED|IT  DID  NOT  STOP:|TRY  AGAIN	削除できません|止まりません:|もう一度
+DELETED|ITS  SAVE  WENT  TOO	削除しました|セーブも削除
+NOT  DELETED|TRY  AGAIN	削除できません|もう一度
+CARTRIDGE:  1	カセット:1
+CARTRIDGE:  NONE	カセット:なし
+ON  CHROMATIC:  %d	本体内:%d
+ON  CHROMATIC:  ...	本体内:...
+ON  CHROMATIC:  1	本体内:1
+CARD:  %d	カード:%d
+CARD:  READING	カード:読込中
+CARD:  %s	カード:%s
+PLAYING:  %s	プレイ中:%s
+A:  OPEN	A:開く
+A:  OPEN   B:  BACK	A:開く B:戻る
+CARTRIDGE	カセット
+ON  CHROMATIC  %s	本体内 %s
+CARD  %.16s	カード %.16s
+CANNOT  PLAY  HERE	ここでは遊べない
+NOTHING  TO  DO  NOW	できることなし
+DELETE  THIS  GAME?	削除しますか?
+IT  IS  PLAYING  NOW:	プレイ中です:
+IT  STOPS,  THEN  IT	止めてから
+GOES  WITH  ITS  SAVE.	セーブごと削除
+LEAVES  THE  CARD.	カードから削除
+A:  STOP  AND  DELETE	A:止めて削除
+B:  KEEP  IT	B:やめる
+IT  LEAVES  THE	本体から
+IT  LEAVES  THE  CARD.	カードから削除
+CHROMATIC  AND  SO	消えて、セーブも
+ITS  SAVE  STAYS.	セーブは残ります
+DOES  ITS  SAVE.	消えます
+A:  DELETE	A:削除
+PLAY  THIS  GAME?	遊びますか?
+THE  SCREEN  GOES	読み込み中は
+DARK  FOR  UP  TO	画面が最大
+20  SECONDS  TO  LOAD.	20秒暗くなります
+A:  PLAY	A:遊ぶ
+WRITE  THIS  GAME	カセットに
+TO  THE  CARTRIDGE?	書込みますか?
+THE  CARTRIDGE  GAME	今のカセットの
+IS  BACKED  UP  FIRST.	ゲームは先に保存
+A:  WRITE	A:書込む
+B:  NO	B:やめる
+NO  BACKUP:	バックアップなし
+WRITE  ANYWAY?	書込みますか?
+NO  CARD  IS  IN,  SO	カードがないので
+AND  SAVE  ARE  LOST.	ゲーム/セーブ消失
+A:  WRITE  ANYWAY	A:それでも書込む
+STOPPING  IT	停止中
+DELETING	削除中
+FORMATTING	フォーマット中
+DO  NOT  TAKE  OUT	取り外し禁止:
+DO  NOT  TURN  OFF	電源オフ禁止
+B:  HIDE	B:かくす
+SAVE	セーブ
+UPDATE  YOUR|CHROMATIC  FIRST	先にCHROMATICを|アップデートして
+CANNOT  KEEP  GAMES	保存できない
+16  GAMES  KEPT	16本保存済み
+THE  CARD  IS  LOCKED	カードがロック中
+CARD  NOT  READY	カード未準備
+THE  CARD  IS  FULL	カードがいっぱい
+TOO  BIG:  4  MB  AT  MOST	最大4MBまで
+TOO  BIG:  1.94  MB  AT  MOST	最大1.94MBまで
+CARD	カード
+PLAY  NOW	すぐ遊ぶ
+STAYS  IN  CHROMATIC	本体内に残る
+STAYS  ON  THE  CARD	カード内に残る
+PLAYS  NOW,  NOT  KEPT	保存せず遊ぶ
+REPLACES  CART  GAME	カセット内を交換
+NOT  ENOUGH  MEMORY|TRY  AGAIN	メモリ不足|もう一度
+THIS  CHROMATIC	この本体は
+HAS  NO  WI-FI	WI-FIなし
+THE  CONNECTION|ENDED,  TRY  AGAIN	通信が切れた|もう一度
+FREE  GAMES  AND	無料ゲームと
+YOUR  OWN  GAMES,	自分のゲームを
+STRAIGHT  TO  THIS	この本体へ直接
+CHROMATIC  BY	届けます。経由:
+A:  LOOK	A:見る
+>FREE  GAMES	>無料ゲーム
+    FREE  GAMES	    無料ゲーム
+%sMY  GAMES	%sマイゲーム
+YOUR  OWN  GAMES	自分のゲーム
+PAIR  FIRST  IN	先にペアリング:
+OUR  FREE  GAMES	無料ゲーム
+ON  SHINYRELAY.COM	SHINYRELAY.COM
+SYSTEM  >  ONLINE	SYSTEM>オンライン
+MY  GAMES	マイゲーム
+PAIR  IT  WITH  YOUR	SHINY GENの
+SHINY  GEN  ACCOUNT	アカウントと
+FIRST,  IN	先にペアリング:
+LOOKING...	検索中
+NO  FREE  GAMES	無料ゲームなし
+RIGHT  NOW	いまはなし
+NO  GAMES  YET	ゲームなし
+PUT  YOUR  OWN	自分のゲームを
+GAMES  IN  MY  GAMES	マイゲームに追加
+FREE  GAMES	無料ゲーム
+LOADING...	読込中
+A:  GET  %s%s%s	A:入手 %s%s%s
+WHERE  DOES  IT  GO?	どこに入れますか?
+A:  NEXT   B:  BACK	A:次へ B:戻る
+WHICH  SAVE?	どのセーブ?
+%sNO  SAVE	%sセーブなし
+A:  GET   B:  BACK	A:入手 B:戻る
+WRITE  IT  TO  THE	カセットに
+CARTRIDGE?	書込みますか?
+TO  THE  CARD  FIRST	ゲームをカードへ
+PUT  IT  ON  THE	充電すれば
+CHARGER  TO  GO  ON	続けられます
+A:  GO  ON  ANYWAY	A:このまま続ける
+NOT  FINISHED	未完了
+A:  GO  ON	A:続ける
+THE  GAME  DID  NOT|COME,  TRY  AGAIN	ゲームが届かず|もう一度
+FOR  ABOUT  %u  MIN	約%u分
+WRITING  IT	書込み中
+GETTING  IT	入手中
+THE  SCREEN  GOES  DARK	画面が暗転します
+A:  NEXT	A:次へ
+ HOW  TO  PLAY  ONLINE	 オンライン遊び方
+ A:  OPEN   B:  BACK	 A:開く B:戻る
+SAVING...	保存中
+NO  ROOM	ルームなし
+TRY  AGAIN  LATER	あとでもう一度
+HOSTING	ホスト中
+IN  ROOM	ルーム内
+PLAYERS  %u  OF  %u	%u/%u人
+JOINING...	参加中
+NO  SUCH  CODE	コードが無効
+THE  ROOM  IS  FULL	ルームは満員
+THE  ROOM  CLOSED	ルーム終了
+NEEDS  YOUR  OK	あなたのOKが必要
+NOT  IN  A  ROOM	ルームにいない
+PAIR  IN  ONLINE  FIRST	先にオンラインで
+%sHOST	%sホスト
+%sJOIN %s	%s参加 %s
+%sJOIN  CODE	%sコードで参加
+%sMY  DEVICES	%sわたしの機器
+%sLEAVE	%sぬける
+PUBLIC  MATCH	公開マッチ
+YOUR  NAME  WILL	あなたの名前が
+BE  VISIBLE	見えます
+SELECT:	SELECT:
+GENERIC  NAME	ふつうの名前
+GAME  ROOM	ゲームルーム
+A:  HOST  OR  JOIN	A:ホスト/参加
+B:  HOW  TO  PLAY	B:遊び方
+^V  <>  A:OK  B:BACK	^V <> A:OK B:戻る
+A:  PICK   B:  DONE	A:選ぶ B:おわり
+ON	オン
+APP	アプリ
+MINE	じぶん
+HOST	ホスト
+JOIN	接続
+JOIN  ROOM	参加
+%sROOM   %s	%sルーム  %s
+%sCODE %s	%sコード %s
+%sCODE   %s	%sコード  %s
+A  AGAIN:  UNPAIR	A:もう一度で解除
+UNPAIR	ペアリング解除
+PLAY  LINK  GAMES	通信ゲームを
+OVER  THE  INTERNET	ネットで遊べます
+WITH  SHINY  GEN.	SHINY GENで
+A:  PAIR	A:ペアリング
+JOINING  WI-FI	WI-FIに接続中
+ON  A  PHONE  OPEN	スマホで開く
+AND  ENTER	入力してください
+A:  QR    B:  CANCEL	A:QR B:やめる
+PAIRING  FAILED	ペアリング失敗
+ LINK   %s	 リンク  %s
+A:  SETTINGS	A:設定
+<>  CHANGE  B:  DONE	<>変える B:おわり
+LOADING	読込中
+PLAYING  NO  CART	カセットなしで
+A:  BACK  TO  THE	A:戻る:
+UPDATE  YOUR	先に本体を
+CHROMATIC  FIRST	アップデート
+CODE 	コード 
+OTHER:  DOWNLOAD  >  B	あいて:DOWNLOAD>B
+TYPE  ITS  CODE  HERE	そのコードを入力
+READING  CART  %d%%	カセット読込 %d%%
+WITH  SAVE  [%s]	セーブも [%s]
+WITH  SAVE   %s	セーブも  %s
+YES	はい
+NO	いいえ
+A:  SEND   B:  BACK	A:送る B:戻る
+READING  THE	カセットを
+NOTHING  IS  WRITTEN	書込みはしません
+TO  IT	読むだけです
+CODE  %s	コード %s
+LOOKING  FOR  THE	あいてを
+OTHER  CHROMATIC	さがしています
+KEEP  THEM  CLOSE	近づけてください
+FOUND	見つかりました
+IT  ASKS  WHERE  TO	どこに入れるか
+KEEP  THE  GAME	あいてが選択中
+SENDING	送信中
+RECEIVING	受信中
+WAITING  %d  S	待機 %d秒
+OUT  OF  REACH	圏外です
+TO  THE  CARD	カードへ
+TO  PLAY  NOW	すぐ遊ぶ
+ALL  SENT	送信完了
+CHECKS  AND  KEEPS  IT	確認して保存
+SENT	送りました
+RECEIVED	受信しました
+NOT  SENT	送れません
+NOT  RECEIVED	受信失敗
+RECEIVE  FROM  A	CHROMATICから
+ON  THE  OTHER  ONE:	あいて側で:
+SHARE  A  GAME,  THEN	シェアを選んで
+TYPE  THIS  CODE	このコードを入力
+,  WITH  SAVE	,セーブつき
+A:  TAKE  IT  B:  NO	A:受け取る B:断る
+ALL  CAME:  CHECKED	全部届いた:確認OK
+PUTTING  IT  ON	カードに
+THE  CARD	入れています
+YEAR	年
+MONTH	月
+DAY	日
+HOUR	時
+MINUTE	分
+SET  THE  CLOCK  (UTC)	時計設定(UTC)
+A:  SET    B:  BACK	A:決定 B:戻る
+FROM  WI-FI	WI-FIから
+SET  BY  HAND	手動で設定
+A:  CHANGE	A:変える
+NOT  SET	未設定
+NO  WI-FI  TIME	WI-FIの時刻なし
+A:  SET  BY  HAND	A:手動で設定
+BUILD  WAITING	ビルド待機中
+CUSTOM  BUILD	カスタムビルド
+NOT  AN  OFFICIAL	公式では
+RELEASE	ありません
+A:  DOWNLOAD	A:ダウンロード
+DOWNLOADING	ダウンロード中
+BUILD  READY	ビルド準備OK
+UPDATE  READY	更新準備OK
+IT  RESTARTS  THE	再起動します:
+REPLACES  YOUR	置き換えます:
+A:  INSTALL	A:インストール
+B:  LATER	B:あとで
+RESTARTING	再起動中
+VERSION  %s	バージョン %s
+%s  WAITS	%s 待機中
+SHINY  RELAY	=
+AN  UPDATE	アップデートあり
+OFFICIAL  UPDATES	公式の更新を
+OVER  WI-FI	WI-FIで
+A:  CHECK  FOR	A:確認する
+ANY	指定なし
+%sPARTNER  %s	%sあいて:%s
+%sPARTNER  ANY	%sあいて:指定なし
+%sMODE  %s%s%s	%sモード %s%s%s
+ %d  NEARBY	 ちかくに%d台
+ A:  DONE	 A:おわり
+WAKES  ON  LINK	リンクで起動
+USE  CONSOLE	コンソールで
+ A:  CHANGE	 A:変える
+NO  NETWORK	ネットなし
+ SAVED  %d  OF  %d	 保存 %d/%d
+ LAST:  %s	 前回:%s
+ A:  CHOOSE  NETWORK	 A:ネット選択
+SCANNING...	検索中
+CHOOSE  A  NETWORK	ネットを選んで
+%sSAVED  NETWORKS	%s保存したネット
+%sSET  UP  WITH  PHONE	%sスマホで設定
+%sSCAN  AGAIN	%sもう一度さがす
+ PW  %s%s_	 PW  %s%s_
+ SAVED.  THE  LINK  USES  IT	 保存。自動で使用
+ UP  TO  30  SECONDS	 最大30秒
+ A:  TRY  AGAIN    B:  BACK	 A:再試行 B:戻る
+ SAVED  NETWORKS	 保存したネット
+%sBACK	%s戻る
+FORGET	削除
+BACK	戻る
+ <  %s  >    A:  OK	 <  %s  >  A:OK
+ A:  CHOOSE    B:  BACK	 A:選ぶ B:戻る
+ TRYING  %.10s	 試行中 %.10s
+ A  PHONE  JOINED	 スマホが接続
+ READY  FOR  A  PHONE	 スマホ待機中
+ STARTING...	 開始中
+ PHONE  SETUP  CLOSED	 スマホ設定は終了
+ JOINED  %.18s	 接続 %.18s
+ B:  BACK	 B:戻る
+ B:  BACK    %lu:%02lu	 B:戻る  %lu:%02lu
+ ON  THE  PHONE,  JOIN	 スマホで接続:
+ PASSWORD  (CAPS)	 パスワード(大文字)
+ THEN OPEN 192.168.4.1	 次に192.168.4.1
+ PHONE  SETUP	 スマホ設定
+>SCAN  A  QR  CODE	>QRコードを読む
+ SCAN  A  QR  CODE	 QRコードを読む
+>TYPE  IT  IN	>手で入力
+ TYPE  IT  IN	 手で入力
+ A:  OK    B:  STOP  %lu:%02lu	 A:OK B:停止 %lu:%02lu
+NOT  FORMATTED|THE  CARD  IS  LOCKED	未フォーマット|カードがロック中
+NOT  FORMATTED|NO  CARD	未フォーマット|カードなし
+NOT  FORMATTED|TRY  AGAIN	未フォーマット|もう一度
+GAME  DELETED|ITS  SAVE  STAYS	ゲームを削除|セーブは残ります
+NOT  BACKED  UP|CARD  NOT  READY	バックアップ失敗|カード未準備
+READ  ONLY	読取り専用
+NOT  FORMATTED	未フォーマット
+CANNOT  BE  READ	読めません
+A  GAME	ゲーム
+! 1  PAIR	! 1  ペアリング
+ SYSTEM  >  ONLINE,	 SYSTEM>オンライン
+ PRESS  A.  SCAN  THE	 Aを押して、QRを
+ QR  CODE,  OR  ENTER	 読むかコードを
+ THE  CODE  AT	 入力する:
+ SHINYGEN.AI/LINK	=
+! 1/6  A:NEXT  B:BACK	! 1/6  A:次 B:戻る
+! 2  INVITE  (NO  CODE)	! 2  コードなし招待
+ APP:  MULTIPLAYER,	 アプリ:マルチ
+ HOST,  INVITE  MY	 プレイ>ホスト>
+ CHROMATIC.  HERE:	 CHROMATICを招待
+ START  THE  GAME,	 本体側:ゲームを
+ MULTIPLAYER.	 始めてマルチへ
+! 2/6  A:NEXT  B:BACK	! 2/6  A:次 B:戻る
+! 3  ROOM  CODE	! 3  ルームコード
+ IN  THE  GAME  CHOOSE	 ゲーム内で選ぶ:
+ MULTIPLAYER.  HOST	 マルチプレイ。
+ SHOWS  YOUR  CODE.	 ホスト:コード表示
+ JOIN  CODE:  ENTER	 参加:あいての
+ THEIRS,  PRESS  A.	 コードを入れてA
+! 3/6  A:NEXT  B:BACK	! 3/6  A:次 B:戻る
+! 4  LINK-CABLE	! 4  通信ケーブル
+ NEARBY:  SET  LINK	 ちかく:両方の
+ CABLE  TO  NEARBY  ON	 通信ケーブルを
+ BOTH.  ONLINE:  JOIN	 ちかくに。ネット:
+ A  ROOM,  THEN  START	 ルームに入って
+ THE  LINK  MODE.	 通信モード開始
+! 4/6  A:NEXT  B:BACK	! 4/6  A:次 B:戻る
+! 5  NOT  CONNECTING	! 5  つながらない
+ CHECK:	 確認:
+ SYSTEM  >  WI-FI	 SYSTEM>WI-FI
+ SYSTEM  >  ONLINE	 SYSTEM>オンライン
+ BOTH  PLAYERS  NEED	 二人とも同じ
+ THE  SAME  GAME.	 ゲームが必要
+! 5/6  A:NEXT  B:BACK	! 5/6  A:次 B:戻る
+! MORE  HELP:	! くわしくは:
+! SHINYRELAY.COM	=
+! /DOCS	=
+! 6/6  A,  B:  BACK	! 6/6  A,B:戻る
+HOW  TO  PLAY  ONLINE	オンライン遊び方
+NO  GAME  KEPT|	ゲームなし|
+CANNOT  READ|THE  GAME	ゲームが|読めません
+THE  GAME  IS|DAMAGED	ゲームが|こわれています
+THE  GAME  WAS|REPLACED	ゲームが|入れ替わりました
+NOT  ENOUGH|MEMORY	メモリが|足りません
+LOADING  FAILED|TRY  AGAIN	読込み失敗|もう一度
+IT  DID  NOT  START|TRY  AGAIN	起動しません|もう一度
+NO  CARD|PUT  THE  CARD  BACK	カードなし|カードを再挿入
+SAVE  NOT  WRITTEN	セーブ書込み失敗
+NO  CART  IN  THE  SLOT	カセットなし
+NOT  ON  THIS  UNIT	この本体では不可
+CANNOT  READ  IT	読めません
+THIS  GAME  HAS  NO|SAVE  TO  WRITE	このゲームには|書くセーブなし
+NO  SAVE  ON  THE  CARD|FOR  THIS  GAME	カードに|セーブなし
+THE  SAVE  ON  CARD|IS  THE  WRONG  SIZE	カードのセーブは|サイズが違います
+WRONG  CARTRIDGE|NOT  THIS  GAME	カセット違い|別のゲームです
+CART  WAS  NOT  READ	カセットを読めず
+THE  CART  SAVE  COULD|NOT  GO  TO  THE  CARD	セーブをカードへ|移せません
+SAVE  NOT  READ	セーブを読めず
+ONLY  PART  WRITTEN	一部だけ書込み
+OLD  SAVE  ON  CARD	元セーブはカード
+CHECKING  IT	確認中
+SAVE  WRITTEN|NOT  CHECKED|TRY  AGAIN	セーブ書込み|確認できず|もう一度
+READ  BACK  DIFFERED	照合エラー
+SAVE  WRITTEN	セーブ書込み完了
+READ  BACK  THE  SAME	照合OK
+KEEPING  ITS  SAVE	セーブを保管中
+WRITING  THE  SAVE	セーブ書込み中
+CART  NOT  READ	カセット読めず
+THIS  CART  CANNOT  BE|READ  HERE	このカセットは|ここで読めません
+NO  GAME	ゲームなし
+SIZE  NOT  SUPPORTED	非対応の容量
+MAPPER  NOT  SUPPORTED	非対応のMAPPER
+CART  BACKED  UP	バックアップ完了
+GAME  +  SAVE  ON  CARD	ゲームとセーブ済
+OLD  SAVE  KEPT	元のセーブは保管
+GAME  BACKED  UP|ITS  SAVE  WAS  NOT|THE  CARD  SAVE  STAYS	バックアップ完了|セーブは失敗|カード側は保管
+GAME  MODE	ゲームモード
+GB	=
+GBC	=
+SAME	おなじ
+NO  GAME  YET	ゲームがまだない
+A  GB  GAME	GBのゲーム
+A  GB  AND  GBC  GAME	GB・GBC両対応
+A  GBC  GAME	GBCのゲーム
+THIS:	いまの:
+ALL:	全部:
+LOGO:	ロゴ:
+MAY  START  AGAIN	起動しなおすかも
+GBC  ONLY	GBC専用
+A:  OK    B:  BACK	A:OK B:戻る
+SAVE  TO  CARTRIDGE	カセットへセーブ
+REPLACE  CART  SAVE?	セーブを上書き?
+SAVE  ON  THE  CART.	カセットのセーブ
+THE  OLD  ONE  IS  KEPT	古い方は残ります
+A:  WRITE  SAVE	A:セーブ書込み

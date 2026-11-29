@@ -1,0 +1,166 @@
+#include "update.h"
+#include "l10n.h"
+
+#include "nw_dev.h"
+#include "osd_shared.h"
+#include "lvgl.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+// SYSTEM > UPDATE (1.1.0, owner 2026-10-20): Shiny Relay's own update over Wi-Fi. A checks; a newer
+// version downloads into the app slot that is not running; UPDATE READY waits for A (INSTALL) or B
+// (LATER: it stays there). The update machine (nw/cartflash/cf_ota.c) owns what the page shows
+// (NW_FwView) and takes its buttons (NW_FwButton); this file only draws (as SYSTEM > DOWNLOAD).
+// Same layout as SYSTEM > NETWORK's rows (x 77, y 46, 9 px a row, seven rows).
+enum {
+    kTextLen = kUpdateTextLen,
+    kTextBytes = L10N_ROW_BYTES(kTextLen),   // jpmenu1: buffers hold kTextLen CHARACTERS of up to 3 bytes (the cut is L10n_CopyRow)
+    kX_px = 77,
+    kY_px = 46,
+    kRow_px = 9,
+    kRows = kUpdateRows,
+};
+
+// No text cache of its own (static RAM is short: the TLS gate): the label's own text is compared.
+typedef struct {
+    lv_obj_t *pLabel[kRows];
+    uint8_t White;      // bit i: row i is drawn white
+    uint8_t Styled;     // bit i: row i has its style
+} Download_t;
+
+static Download_t _Ctx;   // (this page's own labels)
+
+static void Line(lv_obj_t *pScreen, int i, bool White, const char *Text)
+{
+    const uint8_t bit = (uint8_t)(1u << i);
+    if (_Ctx.pLabel[i] == NULL)
+    {
+        _Ctx.pLabel[i] = lv_label_create(pScreen);
+        lv_obj_align(_Ctx.pLabel[i], LV_ALIGN_TOP_LEFT, kX_px, kY_px + kRow_px * i);
+        _Ctx.Styled &= (uint8_t)~bit;
+        lv_obj_move_foreground(_Ctx.pLabel[i]);
+    }
+    if (!(_Ctx.Styled & bit) || !(_Ctx.White & bit) != !White)
+    {
+        if (_Ctx.Styled & bit) lv_obj_remove_style(_Ctx.pLabel[i], (_Ctx.White & bit) ? OSD_GetStyleTextWhite() : OSD_GetStyleTextGrey(), 0);
+        lv_obj_add_style(_Ctx.pLabel[i], White ? OSD_GetStyleTextWhite() : OSD_GetStyleTextGrey(), 0);
+        _Ctx.Styled |= bit;
+        _Ctx.White = White ? (uint8_t)(_Ctx.White | bit) : (uint8_t)(_Ctx.White & ~bit);
+    }
+    char t[kTextBytes];
+    L10n_CopyRow(t, sizeof t, Text, kTextLen - 1);   // at most kTextLen - 1 CHARACTERS, as every OSD row (a character is never cut)
+    const char *cur = lv_label_get_text(_Ctx.pLabel[i]);
+    if (cur == NULL || strcmp(cur, t) != 0) lv_label_set_text(_Ctx.pLabel[i], t);
+}
+
+static void Rows(lv_obj_t *pScreen, const char *const R[kRows], const bool W[kRows])
+{
+    for (int i = 0; i < kRows; i++) Line(pScreen, i, W[i], R[i] ? R[i] : "");
+}
+
+// The rows of a flow the update machine shows (a check, a download, READY, a result...), for SYSTEM > UPDATE and
+// SYSTEM > CUSTOM alike (1.1.12: one machine, two pages; v->Custom says a custom build is what it is about).
+// false: the machine is idle (kNwFv_Menu): the page draws its own menu. S: the caller's text space.
+bool Update_FlowRows(const NwFwView_t *v, char S[4][kUpdateTextBytes + 16], const char *R[kUpdateRows], bool W[kUpdateRows])
+{
+    char *const b = S[0], *const r1 = S[1], *const r2 = S[2];
+    for (int i = 0; i < kUpdateRows; i++) { R[i] = ""; W[i] = false; }
+    // the note is "ROW1|ROW2" from the update machine, in English: translated whole, else row by row
+    (void)L10n_TrRow(v->Note, 0, r1, kUpdateTextBytes);
+    (void)L10n_TrRow(v->Note, 1, r2, kUpdateTextBytes);
+    b[0] = 0;
+    switch (v->Kind)
+    {
+    case kNwFv_Busy:
+        R[0] = TR(v->Title); R[2] = TR("THE  LINK  PAUSES"); R[3] = TR("UNTIL  IT  IS  DONE"); R[6] = TR("B:  CANCEL");
+        W[0] = W[6] = true;
+        return true;
+    case kNwFv_Offer:
+        R[0] = TR("BUILD  WAITING"); R[1] = v->Name[0] ? v->Name : TR("CUSTOM  BUILD"); R[2] = v->Version;
+        R[3] = TR("NOT  AN  OFFICIAL"); R[4] = TR("RELEASE"); R[5] = TR("A:  DOWNLOAD"); R[6] = TR("B:  BACK");
+        W[0] = W[1] = W[5] = W[6] = true;
+        return true;
+    case kNwFv_Download:
+        snprintf(b, kUpdateTextBytes, "%d%%", v->Pct);
+        R[0] = TR("DOWNLOADING"); R[1] = v->Version; R[2] = b; R[3] = TR("KEEP  IT  ON  AND"); R[4] = TR("NEAR  WI-FI"); R[6] = TR("B:  CANCEL");
+        W[0] = W[2] = W[6] = true;
+        return true;
+    case kNwFv_Ready:
+        R[0] = v->Custom ? TR("BUILD  READY") : TR("UPDATE  READY"); R[1] = v->Version; R[2] = TR("IT  RESTARTS  THE"); R[3] = TR("CHROMATIC");
+        // 1.1.13: an official release about to replace a custom build the unit runs says so (the install restarts it, implied)
+        if (!v->Custom && strstr(v->Running, "-cfw.") != NULL) { R[2] = TR("REPLACES  YOUR"); R[3] = TR("CUSTOM  BUILD"); }
+        R[5] = TR("A:  INSTALL"); R[6] = TR("B:  LATER");
+        W[0] = W[1] = W[5] = W[6] = true;
+        return true;
+    case kNwFv_Switch:
+        R[0] = TR("INSTALLING"); R[1] = TR("RESTARTING");
+        W[0] = true;
+        return true;
+    case kNwFv_Fpga:
+        if (v->Pct >= 0) snprintf(b, kUpdateTextBytes, "%d%%", v->Pct);
+        R[0] = TR(v->Title); R[2] = r1; R[3] = r2; R[5] = b;
+        W[0] = W[5] = true;
+        return true;
+    case kNwFv_Result:
+        R[0] = TR(v->Title); R[1] = r1; R[2] = r2; R[3] = v->Version; R[5] = TR("A:  OK");
+        W[0] = W[5] = true;
+        return true;
+    default:
+        return false;
+    }
+}
+
+OSD_Result_t Update_Draw(void *arg)
+{
+    if (arg == NULL) return kOSD_Result_Err_NullDataPtr;
+    lv_obj_t *const pScreen = (lv_obj_t *const)arg;
+    NwFwView_t v;
+    NW_FwView(&v);
+    char S[4][kUpdateTextBytes + 16];
+    const char *R[kRows];
+    bool W[kRows];
+    if (Update_FlowRows(&v, S, R, W)) { Rows(pScreen, R, W); return kOSD_Result_Ok; }
+    char a[kTextBytes + 16], b[kTextBytes + 16];
+    // (1.1.13: a custom build's version is longer than the row: NOW, as SYSTEM > CUSTOM shows it, fits)
+    snprintf(a, sizeof a, strstr(v.Running, "-cfw.") != NULL ? TR("NOW  %s") : TR("VERSION  %s"), v.Running);
+    // (1.1.12: a custom build waiting in the slot is SYSTEM > CUSTOM's, not shown here)
+    if (v.ReadyWaits && !v.Custom)
+    {
+        snprintf(b, sizeof b, TR("%s  WAITS"), v.Version);
+        const char *R2[kRows] = { TR("SHINY  RELAY"), a, TR("AN  UPDATE"), b, "", TR("A:  SEE  IT"), "" };
+        const bool W2[kRows] = { true, false, false, false, false, true, false };
+        Rows(pScreen, R2, W2);
+        return kOSD_Result_Ok;
+    }
+    const char *R2[kRows] = { TR("SHINY  RELAY"), a, TR("OFFICIAL  UPDATES"), TR("OVER  WI-FI"), "", TR("A:  CHECK  FOR"), TR("UPDATE") };
+    const bool W2[kRows] = { true, false, false, false, false, true, true };
+    Rows(pScreen, R2, W2);
+    return kOSD_Result_Ok;
+}
+
+OSD_Result_t Update_OnButton(const Button_t Button, const ButtonState_t State, void *arg)
+{
+    (void)arg;
+    if (State != kButtonState_Pressed) return kOSD_Result_Ok;
+    if (Button == kButton_A) NW_FwButton(1);
+    else if (Button == kButton_B) NW_FwButton(0);
+    return kOSD_Result_Ok;
+}
+
+OSD_Result_t Update_OnTransition(void *arg)
+{
+    (void)arg;
+    for (int i = 0; i < kRows; i++)
+    {
+        if (_Ctx.pLabel[i] != NULL)
+        {
+            lv_obj_del(_Ctx.pLabel[i]);
+            _Ctx.pLabel[i] = NULL;
+        }
+    }
+    _Ctx.Styled = 0;
+    return kOSD_Result_Ok;
+}

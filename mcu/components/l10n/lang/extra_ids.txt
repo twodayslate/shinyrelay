@@ -1,0 +1,14 @@
+## Ids the firmware builds at run time and so no TR("...") shows: a whole two-row message made of two literals
+## (nw/cartflash/cf_rc_dev.c: result(r1, r2) -> "r1|r2"). A page translates the whole message first (the translation
+## keeps the "|" of its own rows) and each row on its own when the whole has no translation.
+NO  GAME  KEPT|
+CANNOT  READ|THE  GAME
+THE  GAME  IS|DAMAGED
+THE  GAME  WAS|REPLACED
+NOT  ENOUGH|MEMORY
+LOADING  FAILED|TRY  AGAIN
+IT  DID  NOT  START|TRY  AGAIN
+NO  CARD|PUT  THE  CARD  BACK
+## (jareview1) cf_dev.c: a library error is "<NOT KEPT ...>|NOT  ENOUGH  ROOM|DELETE  ONE  FIRST", three rows with no whole
+## translation, so each row is translated alone: the last one needs an id of its own
+DELETE  ONE  FIRST

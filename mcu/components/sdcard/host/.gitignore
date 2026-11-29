@@ -1,0 +1,5 @@
+sd_core_test
+fs_test
+*.dSYM
+fs_test_asan
+fs_test_asan.dSYM/
