@@ -287,6 +287,9 @@ OSD_Result_t AirDrop_Draw(void *arg)
         if (percent >= 0) {
             snprintf(progress, sizeof progress, "%d%%", percent);
             detail = progress;
+        } else if (state == AirDropReceiving) {
+            snprintf(progress, sizeof progress, "%u  KiB  RECEIVED", NwAirDrop_ReceivedBytes() / 1024);
+            detail = progress;
         }
     }
     else if (state == AirDropConfirmCartridge) detail = NwAirDrop_CartridgeTitle();

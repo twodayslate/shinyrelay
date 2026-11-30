@@ -515,10 +515,43 @@ struct CartridgeArchive {
     }
 };
 
+struct UnpackHistory {
+    static constexpr uint32_t PageSize = 4 * 1024;
+    static constexpr uint32_t HeapReserve = 20 * 1024;
+    static constexpr uint32_t Caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    static_assert(PageSize % CF_INFL_STREAM_SEGMENT == 0);
+    static_assert(CF_INFL_STREAM_WINDOW % PageSize == 0);
+    std::array<uint8_t *, CF_INFL_STREAM_WINDOW / PageSize> pages{};
+
+    ~UnpackHistory()
+    {
+        for (auto *page : pages) heap_caps_free(page);
+    }
+
+    void reserve()
+    {
+        unsigned cached = 0;
+        for (auto &page : pages) {
+            if (heap_caps_get_free_size(Caps) < HeapReserve + PageSize) break;
+            page = static_cast<uint8_t *>(heap_caps_malloc(PageSize, Caps));
+            if (!page) break;
+            cached += PageSize;
+        }
+        printf("airdrop: cached %u/%u KiB of unpacking history\n", cached / 1024, CF_INFL_STREAM_WINDOW / 1024);
+    }
+
+    uint8_t *segment(uint32_t offset) const
+    {
+        auto *page = pages[offset / PageSize];
+        return page ? page + offset % PageSize : nullptr;
+    }
+};
+
 struct Transfer {
     Body *body;
     CartridgeArchive *archive = nullptr;
     AirDropGame game;
+    UnpackHistory *history = nullptr;
     uint32_t written = 0;
     bool ramHeld = false;
     cf_sha256_t hash{};
@@ -593,6 +626,10 @@ struct Transfer {
     {
         const auto &self = *static_cast<Transfer *>(context);
         if (!self.active()) return -1;
+        if (auto *segment = self.history ? self.history->segment(offset) : nullptr) {
+            memcpy(data, segment, CF_INFL_STREAM_SEGMENT);
+            return 0;
+        }
         return toCartridge() ? CfRc_PsramRead(CF_RC_SCRATCH_BASE + ArchiveCapacity + offset, data, CF_INFL_STREAM_SEGMENT)
                              : CfRc_ScratchRead(offset, data, CF_INFL_STREAM_SEGMENT);
     }
@@ -601,6 +638,10 @@ struct Transfer {
     {
         auto &self = *static_cast<Transfer *>(context);
         if (!self.active()) return -1;
+        if (auto *segment = self.history ? self.history->segment(offset) : nullptr) {
+            memcpy(segment, data, CF_INFL_STREAM_SEGMENT);
+            return 0;
+        }
         return CfRc_ScratchWriteKib(offset + (toCartridge() ? ArchiveCapacity : 0), data);
     }
 
@@ -1026,6 +1067,7 @@ AirDropSaveResult saveToCartridge(const AirDropGame &game)
 
 bool unpackCartridgeArchive(CartridgeArchive &archive, AirDropGame &game)
 {
+    UnpackHistory history;
     Transfer transfer{nullptr, &archive, {}};
     transfer.ramHeld = true;
     const int staging = CfRc_AirDropRamBegin(1);
@@ -1033,6 +1075,8 @@ bool unpackCartridgeArchive(CartridgeArchive &archive, AirDropGame &game)
         receiveError = staging == -2 ? "RECEIVER OUT OF MEMORY" : "GAME STORAGE BUSY";
         return false;
     }
+    history.reserve();
+    transfer.history = &history;
     const auto result = transfer.decode();
     if (result != AirDropArchiveResult::Ok || !transfer.finish()) {
         receiveError = result == AirDropArchiveResult::NoMemory ? "RECEIVER OUT OF MEMORY" : "COULD NOT UNPACK ROM";
@@ -1092,7 +1136,7 @@ void worker(void *)
             NW_RecvHold(false);
             CWL_NetHold(false);
         } else {
-            receiveError = "WI-FI DID NOT CLOSE";
+            if (!receiveError) receiveError = "WI-FI DID NOT CLOSE";
             if (game.size) {
                 if (target == AirDropCartridge) CfRc_AirDropRamDiscard();
                 else CfRc_RamRelease();
@@ -1177,6 +1221,7 @@ int command(int argc, char **argv)
 
 AirDropState NwAirDrop_State(void) { return state; }
 AirDropDestination NwAirDrop_Destination(void) { return destination; }
+unsigned NwAirDrop_ReceivedBytes(void) { return receivedBytes.load(); }
 
 int NwAirDrop_Progress(void)
 {

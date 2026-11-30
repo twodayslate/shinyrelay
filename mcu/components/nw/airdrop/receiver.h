@@ -34,6 +34,7 @@ AirDropDestination NwAirDrop_Destination(void);
 const char *NwAirDrop_ResultText(void);
 const char *NwAirDrop_CartridgeTitle(void);
 int NwAirDrop_Progress(void);
+unsigned NwAirDrop_ReceivedBytes(void);
 int NwAirDrop_Active(void);
 int NwAirDrop_CartridgeSupported(void);
 int NwAirDrop_Start(AirDropDestination destination);
