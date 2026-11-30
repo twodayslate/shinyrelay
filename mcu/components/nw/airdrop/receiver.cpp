@@ -63,8 +63,8 @@ constexpr size_t IdentityCapacity = 320;
 constexpr int64_t Second = 1000000;
 constexpr size_t PendingConnections = 4;
 constexpr int64_t HandshakeTimeout = 12 * Second;
-constexpr int64_t UploadIdleTimeout = 45 * Second;
-constexpr int64_t UploadTimeout = 20 * 60 * Second;
+constexpr int64_t UploadIdleTimeout = 2 * 60 * Second;
+constexpr int64_t UploadTimeout = 30 * 60 * Second;
 constexpr int64_t HandshakeIdle = 1200 * 1000;
 std::atomic<AirDropState> state{AirDropIdle};
 std::atomic<AirDropDestination> destination{AirDropAuto};
@@ -241,6 +241,22 @@ struct Connection {
         return size;
     }
 
+    static int sendNetwork(void *context, const unsigned char *data, size_t size)
+    {
+        auto &conn = *static_cast<Connection *>(context);
+        return mbedtls_net_send(&conn.net, data, size);
+    }
+
+    static int receiveNetwork(void *context, unsigned char *data, size_t size)
+    {
+        auto &conn = *static_cast<Connection *>(context);
+        const int count = mbedtls_net_recv(&conn.net, data, size);
+        // A record can arrive across several channel windows. Count the
+        // TCP bytes while TLS is still assembling it.
+        if (count > 0) conn.noteUploadProgress();
+        return count;
+    }
+
     int handshake()
     {
         int error = flushHandshake();
@@ -250,7 +266,7 @@ struct Connection {
         handshakeWork += esp_timer_get_time() - start;
         error = flushHandshake();
         if (error) return error;
-        if (!result) mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send, mbedtls_net_recv, nullptr);
+        if (!result) mbedtls_ssl_set_bio(&ssl, this, sendNetwork, receiveNetwork, nullptr);
         return result;
     }
 
@@ -260,10 +276,7 @@ struct Connection {
         if (error) return error;
         // Send each handshake flight together. AWDL can take a full channel
         // cycle to deliver individual TCP segments that miss the same window.
-        mbedtls_ssl_set_bio(&ssl, this, queueHandshake, [](void *context, unsigned char *data, size_t size) {
-            auto &conn = *static_cast<Connection *>(context);
-            return mbedtls_net_recv(&conn.net, data, size);
-        }, nullptr);
+        mbedtls_ssl_set_bio(&ssl, this, queueHandshake, receiveNetwork, nullptr);
         return handshake();
     }
 
@@ -298,7 +311,6 @@ struct Connection {
             }
             pending = count;
             offset = 0;
-            noteUploadProgress();
         }
         const size_t take = std::min(size, pending - offset);
         memcpy(dst, buffer + offset, take);
