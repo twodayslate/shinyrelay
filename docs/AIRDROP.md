@@ -9,6 +9,12 @@ approved transfer can continue if the menu closes. The console shows **Waiting
 for ROM** until the sender starts its upload, then shows a percentage once it
 knows the ROM size. If the transfer fails, the console shows the receive error.
 Press **B** in the AirDrop menu to cancel before the transfer finishes receiving.
+If Finder has trouble finding Chromatic or getting an approval prompt, run
+`./tools/chromatic-airdrop browse` from the project root before retrying. On a
+Mac with the Swift command-line tools, this keeps peer-to-peer discovery active
+for up to ten minutes while Finder handles the transfer. Press **Control-C**
+after the session to stop browsing.
+
 The equivalent serial console commands are `airdrop start [auto|device|sd|play|cart]`,
 `airdrop accept`, `airdrop status`, and `airdrop stop`. While the receiver is
 listening, `airdrop status` reports whether it has synchronized with nearby

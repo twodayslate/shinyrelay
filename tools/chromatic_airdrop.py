@@ -490,11 +490,12 @@ def restore(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="chromatic-airdrop", description="Manage the Chromatic AirDrop build locally over USB.")
+    parser = argparse.ArgumentParser(prog="chromatic-airdrop", description="Set up and use Chromatic AirDrop locally.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("setup", help="Install ESP32 tools and release files. Add --fpga for openFPGALoader.")
     commands.add_parser("prepare", help="Download only missing or invalid release files.")
     commands.add_parser("build", help="Build the app with ESP-IDF 5.3.4.")
+    commands.add_parser("browse", help="Keep macOS peer-to-peer discovery active while using Finder AirDrop.")
     commands.add_parser("check", help="Identify the connected Chromatic and check its partition layout.")
     backup = commands.add_parser("backup", help="Back up flash without installing firmware.")
     backup.add_argument("--esp-only", action="store_true", help="Skip the FPGA flash backup.")
@@ -515,6 +516,11 @@ def main():
 
     if args.command == "prepare":
         prepare()
+        return
+    if args.command == "browse":
+        if sys.platform != "darwin":
+            raise Error("Peer-to-peer browsing for Finder requires macOS.")
+        run("xcrun", "swift", ROOT / "tools/chromatic-airdrop-browse.swift", timeout=660)
         return
     lock_dir = BACKUPS.parent
     lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
