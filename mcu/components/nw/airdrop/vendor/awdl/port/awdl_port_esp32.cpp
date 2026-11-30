@@ -1832,6 +1832,10 @@ static esp_err_t awdl_netif_configure_cb(void *ctx) {
 #if LWIP_IPV6
   ln->output_ip6 = awdl_output_ip6;
   ln->mtu6 = m;                       /* the one IPv6 TCP actually reads */
+  // AWDL peers can connect as soon as they learn the MAC-derived link-local
+  // address. Make it usable before the first SYN reaches this netif.
+  if (ip6_addr_istentative(netif_ip6_addr_state(ln, 0)))
+    netif_ip6_addr_set_state(ln, 0, IP6_ADDR_PREFERRED);
   g_diag.netif_mtu_set = ln->mtu6;    /* read back, so the claim is checkable off-serial */
 #else
   g_diag.netif_mtu_set = ln->mtu;
