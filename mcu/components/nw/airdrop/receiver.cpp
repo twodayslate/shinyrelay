@@ -603,18 +603,21 @@ struct CartridgeArchive {
     int receive(Body &body)
     {
         uint32_t checkedAt = 0;
+        AirDropArchiveFraming framing;
         while (size < ArchiveCapacity) {
             uint32_t used = 0;
             while (used < ScratchRow) {
                 const int count = body.read(row + used, ScratchRow - used, body.consumed != checkedAt);
                 if (count == Body::BetweenChunks) {
                     checkedAt = body.consumed;
+                    if (!framing.atRecordEnd()) continue;
                     const int complete = checkArchiveEnd(used);
                     if (complete) return complete;
                     continue;
                 }
                 if (count < 0) return -1;
                 if (!count) break;
+                framing.append(row + used, count);
                 used += count;
                 receivedBytes = body.consumed;
             }
@@ -640,15 +643,7 @@ struct CartridgeArchive {
             if (CfRc_ScratchWriteKib(size, row)) return -1;
         }
         CartridgeArchive candidate{row, size + used, candidateChecksum};
-        // Finder can pause between HTTP chunks in the middle of a DVZIP record.
-        // Skip decompression in that case so the socket can keep draining.
-        if (!AirDropArchiveHasCompleteRecords(candidate.size, [](uint32_t offset, uint8_t *header) {
-                uint8_t data[6];
-                const uint32_t padding = offset & 1u;
-                if (stop || CfRc_PsramRead(CF_RC_SCRATCH_BASE + offset - padding, data, 4u + 2u * padding)) return false;
-                memcpy(header, data + padding, 4);
-                return true;
-            })) return 0;
+        printf("airdrop: checking archive end at %lu bytes\n", static_cast<unsigned long>(candidate.size));
         const AirDropArchiveIO probe{
             &candidate,
             [](void *context, uint8_t *data, size_t len) {
@@ -663,12 +658,15 @@ struct CartridgeArchive {
                 return CfRc_ScratchWriteKib(ArchiveCapacity + offset, data);
             },
         };
-        if (AirDropReadArchive(probe, CF_RC_ROM_MAX) == AirDropArchiveResult::Ok) {
+        const auto result = AirDropReadArchive(probe, CF_RC_ROM_MAX);
+        if (result == AirDropArchiveResult::Ok) {
             size = candidate.size;
             checksum = candidateChecksum;
             puts("airdrop: verified archive end without final HTTP chunk");
             return 1;
         }
+        printf("airdrop: archive end check at %lu bytes needs more data or failed (%d)\n",
+               static_cast<unsigned long>(candidate.size), int(result));
         if (used && CfRc_PsramRead(CF_RC_SCRATCH_BASE + size, row, used)) return -1;
         return 0;
     }

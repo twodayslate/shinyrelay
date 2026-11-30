@@ -185,21 +185,29 @@ struct Decoder {
 
 } // namespace
 
-bool AirDropArchiveHasCompleteRecords(uint32_t size, bool (*readHeader)(uint32_t offset, uint8_t *header))
+void AirDropArchiveFraming::append(const uint8_t *data, size_t size)
 {
-    if (!size) return false;
-    uint32_t offset = 0;
-    while (size - offset >= 4) {
-        uint8_t header[4];
-        if (!readHeader(offset, header)) return false;
-        const uint32_t value = be32(header);
-        offset += 4;
-        if (!value) return offset == size;
-        const uint32_t length = value & ~StoredFlag;
-        if (!length || length > RecordSize + 1024 || length > size - offset) return false;
-        offset += length;
+    while (size && valid) {
+        if (remaining) {
+            const size_t take = std::min<size_t>(size, remaining);
+            remaining -= take;
+            data += take;
+            size -= take;
+            continue;
+        }
+        if (terminated) {
+            valid = false;
+            return;
+        }
+        header = (header << 8) | *data++;
+        --size;
+        if (++headerBytes != 4) continue;
+        terminated = !header;
+        remaining = header & ~StoredFlag;
+        valid = terminated || (remaining && remaining <= ((header & StoredFlag) ? RecordSize : RecordSize + 1024));
+        header = 0;
+        headerBytes = 0;
     }
-    return offset == size;
 }
 
 AirDropArchiveResult AirDropReadArchive(const AirDropArchiveIO &io, uint32_t maxRom)
