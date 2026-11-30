@@ -70,12 +70,14 @@ Use `airdrop status` to see the receive state and `airdrop stop` to cancel.
   current ROM can be programmed and erased. If none is available, it stops
   before modifying the current ROM. It then programs the game in 1 KiB
   chunks, retains cartridge save RAM, and verifies the ROM before reporting
-  success. After an interrupted write, send the same ROM to resume.
+  success. Keep the Chromatic powered and the cartridge inserted while it
+  shows the write or verification screen. After an interrupted write, send
+  the same ROM to resume.
 
 Games saved to the internal library or SD card appear under **System → Games**.
-If a selected destination cannot save the ROM, check the result on the
-Chromatic. The sender's completion
-indicates that the ROM arrived. The console shows the result of saving it.
+Finder reports progress from the Mac's upload queue. It can reach 100% while
+the Chromatic is still receiving the archive over Wi-Fi. Check the console
+for received bytes, ROM verification, and the result of saving or writing it.
 
 Finder sends one ROM in a DvZip-compressed or stored CPIO archive.
 For the cartridge destination, it receives the archive into FPGA scratch RAM

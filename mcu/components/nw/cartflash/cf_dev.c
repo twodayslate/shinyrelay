@@ -304,7 +304,27 @@ static int fpga_cmds(uint8_t *eng, uint8_t *boot, unsigned *maj, unsigned *min)
     return 1;
 }
 int CfDev_FpgaVersion(unsigned *maj, unsigned *min) { uint8_t e, b; return fpga_cmds(&e, &b, maj, min); }   /* 1.1.0: cf_rc_dev.c */
-static void boot_select(void *u, int on) { (void)u; uint8_t e, b; if (fpga_cmds(&e, &b, NULL, NULL)) fpga_link(b, on ? 1 : 0); }
+#if CONFIG_NW_AIRDROP
+void FPGA_Tx_SetCartWriterDisplay(bool Enabled);
+#endif
+
+static void boot_select(void *u, int on)
+{
+    (void)u;
+    uint8_t e, b;
+    unsigned minor;
+    if (!fpga_cmds(&e, &b, NULL, &minor)) return;
+#if CONFIG_NW_AIRDROP
+    // The FPGA uses the boot-logo option to leave the backlight on with
+    // the boot ROM mapped. The AirDrop writer runs under that mapping.
+    if (minor >= 34) {
+        const bool airdrop = _Cf.armed && _Cf.opt.job == CF_JOB_STREAM &&
+                            _Cf.opt.strm_src == CF_SRC_AIRDROP;
+        FPGA_Tx_SetCartWriterDisplay(on && airdrop);
+    }
+#endif
+    fpga_link(b, on ? 1 : 0);
+}
 static void cart_cycle(void *u) { (void)u; fpga_link(5, 0); }
 static void engine_allow(void *u, int on) { (void)u; uint8_t e, b; if (fpga_cmds(&e, &b, NULL, NULL)) fpga_link(e, on ? 1 : 0); }
 

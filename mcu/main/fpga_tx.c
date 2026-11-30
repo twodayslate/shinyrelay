@@ -13,6 +13,7 @@
 #include "frameblend.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "gbc_color_temp.h"
 #include "low_batt_icon_ctl.h"
 #include "palette.h"
@@ -22,6 +23,7 @@
 #include "style.h"
 #include "gbmode_ctl.h"
 
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -75,7 +77,10 @@ typedef enum {
 
 // Declare a variable to hold the handle of the created event group.
 static EventGroupHandle_t xEventGroupHandle;
-static volatile uint8_t _BootOpts;   // gbmode1: what the next boot of the core takes (GbModeCtl_Opts)
+static atomic_uchar _BootOpts;   // gbmode1: what the next boot of the core takes (GbModeCtl_Opts)
+static bool _CartWriterDisplay;
+static SemaphoreHandle_t _BootOptsMutex;
+static StaticSemaphore_t _BootOptsMutexStorage;
 
 // Declare a variable to hold the data associated with the created event group.
 static StaticEventGroup_t xCreatedEventGroup;
@@ -83,10 +88,22 @@ static const char* TAG = "FpgaTx";
 
 static size_t SetupTxBuffer(uint8_t *const pBuffer, TxIDs_t eID, uint8_t Len, void* pData);
 
+// The caller holds _BootOptsMutex so a queued settings update cannot
+// overtake the write sent immediately before a cartridge reset.
+static void SendBootOpts(void)
+{
+    uint8_t buffer[6];
+    uint16_t payload = atomic_load(&_BootOpts);
+    if (_CartWriterDisplay) payload |= kGbOpt_Logo;
+    const size_t size = SetupTxBuffer(buffer, kTxCmd_BootOpts, sizeof(payload), &payload);
+    (void)uart_write_bytes(UART_NUM_1, buffer, size);
+}
+
 void FPGA_TxTask(void *arg)
 {
     (void)arg;
 
+    _BootOptsMutex = xSemaphoreCreateMutexStatic(&_BootOptsMutexStorage);
     xEventGroupHandle = xEventGroupCreateStatic( &xCreatedEventGroup );
 
     FPGA_Tx_SendAll();
@@ -217,9 +234,9 @@ void FPGA_TxTask(void *arg)
 
         if ((EventBits & kTxFlag_SetBootOpts) == kTxFlag_SetBootOpts)
         {
-            const uint16_t payload = (uint16_t)_BootOpts;
-            const size_t Size = SetupTxBuffer(TxBuffer, kTxCmd_BootOpts, sizeof(payload), (void*)&payload);
-            (void) uart_write_bytes(UART_NUM_1, TxBuffer, Size);
+            xSemaphoreTake(_BootOptsMutex, portMAX_DELAY);
+            SendBootOpts();
+            xSemaphoreGive(_BootOptsMutex);
         }
 
         if ((EventBits & kTxFlag_SetColorTemp) == kTxFlag_SetColorTemp)
@@ -274,11 +291,25 @@ void FPGA_Tx_WritePaletteStyle(void)
 
 void FPGA_Tx_WriteBootOpts(uint8_t Opts)
 {
-    _BootOpts = Opts;
+    atomic_store(&_BootOpts, Opts);
     if (xEventGroupHandle != NULL)
     {
         (void) xEventGroupSetBits(xEventGroupHandle, kTxFlag_SetBootOpts | kTxFlag_Resume);
     }
+}
+
+void FPGA_Tx_SetCartWriterDisplay(bool Enabled)
+{
+    if (_BootOptsMutex == NULL) return;
+    xSemaphoreTake(_BootOptsMutex, portMAX_DELAY);
+    if (_CartWriterDisplay != Enabled)
+    {
+        _CartWriterDisplay = Enabled;
+        // This packet must enter the UART before the boot-select and
+        // cartridge-cycle packets. The FPGA samples the option during reset.
+        SendBootOpts();
+    }
+    xSemaphoreGive(_BootOptsMutex);
 }
 
 void FPGA_Tx_WriteColorTemp(void)

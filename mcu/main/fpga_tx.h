@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef enum {
@@ -16,3 +17,4 @@ void FPGA_Tx_PokeButtons(void);
 void FPGA_Tx_WritePaletteStyle(void);
 void FPGA_Tx_WriteColorTemp(void);
 void FPGA_Tx_WriteBootOpts(uint8_t Opts);   // gbmode1 (FPGA 18.34)
+void FPGA_Tx_SetCartWriterDisplay(bool Enabled);
