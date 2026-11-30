@@ -128,8 +128,7 @@ static std::atomic<awdl_rx_tap_fn> g_rx_tap{nullptr};
 static std::atomic<awdl_presence_tap_fn> g_presence_tap{nullptr};
 static std::atomic_bool g_advertise_airdrop{false};
 static void          *g_rx_tap_ctx = nullptr;
-static void build_awdl_data_at(uint8_t *buf, const uint8_t *dst_mac, uint16_t ethertype,
-                               int iplen, uint16_t seq);
+static void build_awdl_data_at(uint8_t *buf, const uint8_t *dst_mac, uint16_t ethertype);
 
 // DEFERRED DUMPS. The frame path never touches Serial -- invariant (a) at the top of this
 // file -- so a diagnostic it wants to emit is STAGED here (a memcpy, ~10 us) and read out
@@ -1570,8 +1569,7 @@ static void send_mif(const Selection &s) {
 /* --- surface B/G: inject one complete IPv6 packet ---------------------------------
  *
  * The port owns the 802.11 + LLC + awdl_data wrap; the caller owns everything from the
- * IPv6 header inwards. The wrap is fixed: build_awdl_data_at() with seq 0, whose
- * awdl_data header is the eight bytes 03 04 00 00 00 00 86 dd.
+ * IPv6 header inwards. Direct and queued data share one AWDL sequence counter.
  *
  * ENFORCED, not documented-and-hoped. This transmits IMMEDIATELY, outside the window
  * gate, which is legal only at a moment the port has already established is on-channel:
@@ -1586,6 +1584,17 @@ static void send_mif(const Selection &s) {
 static volatile uint32_t g_tx_now_refused = 0;
 static volatile uint32_t g_tx_now_n = 0, g_tx_now_err = 0;
 static volatile int32_t  g_tx_now_last = 0;
+static std::atomic<uint32_t> g_awdl_data_seq{0};
+
+static esp_err_t send_awdl_data(uint8_t *frame, size_t len) {
+  // Assign the sequence at transmission. A direct DNS reply can pass packets
+  // that are still waiting in the netif queue for their channel window.
+  const uint16_t seq = g_awdl_data_seq.fetch_add(1, std::memory_order_relaxed);
+  constexpr size_t SequenceOffset = AWDL_TX_HEADROOM - 6;
+  frame[SequenceOffset] = seq & 0xff;
+  frame[SequenceOffset + 1] = seq >> 8;
+  return esp_wifi_80211_tx(WIFI_IF_AP, frame, len, true);
+}
 
 int awdl_tx_ip6_now(const uint8_t dst[6], uint8_t *buf, size_t len) {
   if (!g_in_tap) { g_tx_now_refused++; return -1; }
@@ -1602,8 +1611,8 @@ int awdl_tx_ip6_now(const uint8_t dst[6], uint8_t *buf, size_t len) {
    * allocates MALLOC_CAP_INTERNAL only -- and one frame-sized copy buffer here is measured
    * to be enough to push ssl_setup into -0x7f00 (ALLOC_FAILED). Every static byte the
    * library takes is a byte TLS does not get. */
-  build_awdl_data_at(buf, dst, 0x86dd, (int)len, 0);
-  esp_err_t e = esp_wifi_80211_tx(WIFI_IF_AP, buf, (int)(AWDL_TX_HEADROOM + len), true);
+  build_awdl_data_at(buf, dst, 0x86dd);
+  esp_err_t e = send_awdl_data(buf, AWDL_TX_HEADROOM + len);
   g_diag.tx_count++;
   /* Its OWN latch. g_diag.tx_err is last-write-wins across every transmitter, and send_mif
      assigns it unconditionally four times a second, so an error recorded only there is
@@ -1673,7 +1682,6 @@ bool awdl_diag_budget_ok(void) { return dump_budget_ok(); }
 // ============================================================================
 struct awdl_driver_s { esp_netif_driver_base_t base; };
 static awdl_driver_s g_awdl_driver;
-static uint16_t g_awdl_data_seq = 0;
 // (g_awdl_netif and g_diag.netif_rx are declared up top so handle_data can use them.)
 
 // Window-gated TX queue: lwIP transmits from the tcpip thread at any time, but a
@@ -1710,12 +1718,10 @@ static uint32_t g_netif_tx_frame[(AWDL_NETIF_MTU + AWDL_TX_HEADROOM + 3) / 4];
  * same scheduled transmit path and let TCP retransmit missed segments. */
 
 // Wrap a raw IPv6 packet (lwIP Ethernet payload) in an AWDL data frame:
-// 802.11 data(24) + LLC/SNAP(8) + awdl_data hdr(8, seq++) + IPv6. addr1 = the
+// 802.11 data(24) + LLC/SNAP(8) + awdl_data hdr(8) + IPv6. addr1 = the
 // Ethernet dst lwIP chose (peer unicast or a 33:33 multicast).
 /* Write the 40-byte link header without copying the IPv6 payload. */
-static void build_awdl_data_at(uint8_t *buf, const uint8_t *dst_mac, uint16_t ethertype,
-                               int iplen, uint16_t seq) {
-  (void)iplen;
+static void build_awdl_data_at(uint8_t *buf, const uint8_t *dst_mac, uint16_t ethertype) {
   uint8_t *p = buf;
   *p++=0x08; *p++=0x00; *p++=0x00; *p++=0x00;
   memcpy(p, dst_mac, 6); p+=6;
@@ -1725,7 +1731,7 @@ static void build_awdl_data_at(uint8_t *buf, const uint8_t *dst_mac, uint16_t et
   static const uint8_t llc[8]={0xaa,0xaa,0x03,0x00,0x17,0xf2,0x08,0x00};
   memcpy(p, llc, 8); p+=8;
   *p++=0x03; *p++=0x04;
-  *p++=seq & 0xff; *p++=(seq>>8)&0xff;
+  *p++=0x00; *p++=0x00;  // AWDL sequence filled at transmission
   *p++=0x00; *p++=0x00;
   *p++=(ethertype>>8)&0xff; *p++=ethertype&0xff;
   /* p - buf == AWDL_TX_HEADROOM: 24 bytes of 802.11 (FC and duration 4, three addresses
@@ -1756,7 +1762,7 @@ static esp_err_t awdl_netif_transmit(void *h, void *buffer, size_t len) {
     return ESP_ERR_NO_MEM;
   }
   uint8_t header[AWDL_TX_HEADROOM];
-  build_awdl_data_at(header, e, ethertype, iplen, g_awdl_data_seq++);
+  build_awdl_data_at(header, e, ethertype);
   auto *words = static_cast<uint32_t *>(item);
   store_frame_words(words, header, sizeof header);
   store_frame_words(words + sizeof header / sizeof *words, e + 14, (size_t)iplen);
@@ -1806,12 +1812,12 @@ static void awdl_netif_flush_tx(int budget, int64_t deadline_us) {
     // The queue may be in IRAM. Copy aligned words into byte-accessible DRAM for the radio.
     const auto *words = static_cast<const volatile uint32_t *>(item);
     for (size_t i = 0; i < (size + 3) / 4; ++i) g_netif_tx_frame[i] = words[i];
-    const auto *frame = reinterpret_cast<const uint8_t *>(g_netif_tx_frame);
+    auto *frame = reinterpret_cast<uint8_t *>(g_netif_tx_frame);
     /* The return is READ, at this and every other injection site in this file. Discarding
        it is how a transmit path that never works keeps a counter that says it does.
        netif_tx_sent counts what the driver ACCEPTED;
        netif_tx_err counts what it refused, with the last reason. */
-    esp_err_t te = esp_wifi_80211_tx(WIFI_IF_AP, frame, (int)size, true);
+    esp_err_t te = send_awdl_data(frame, size);
     if (te == ESP_OK) g_diag.netif_tx_sent++;
     else {
       g_diag.netif_tx_err++; g_diag.netif_tx_last_err = (int32_t)te;
