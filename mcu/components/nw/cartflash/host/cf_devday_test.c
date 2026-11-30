@@ -95,12 +95,22 @@ static uint8_t encode_hud(cf_esp_t *cart)
 
 static void run(cf_esp_t *cart)
 {
-    bool writing = false, verifying = false, finishing = false;
+    bool writing_within_sector = false, finishing = false, verifying_header = false;
+    uint8_t verify_percent = 0;
     for (unsigned i = 0; i < 20000 && cart->ph != CF_PH_DONE; i++) {
         const uint8_t hud = encode_hud(cart);
-        assert(hud >= CF_HUD_CHECK && hud <= CF_HUD_FINISH);
-        writing |= hud >= CF_HUD_WRITE && hud < CF_HUD_VERIFY;
-        verifying |= hud == CF_HUD_VERIFY;
+        assert(hud >= CF_HUD_CHECK && hud <= CF_HUD_ERASE);
+        if (cart->sp == SP_BLOCKS && cart->s_blk == 1 && cart->step < 2)
+            assert(hud == CF_HUD_WRITE); /* a blank check is not a write */
+        if (cart->sp == SP_BLOCKS && cart->s_blk == 1 && hud > CF_HUD_WRITE)
+            writing_within_sector = true;
+        if (hud >= CF_HUD_VERIFY && hud < CF_HUD_COMPLETE) {
+            const uint8_t next = hud - CF_HUD_VERIFY;
+            assert(next >= verify_percent && next < 100);
+            if (cart->sp == SP_HASH0) assert(next == 0);
+            if (cart->sp == SP_BLK0CHK) verifying_header = true;
+            verify_percent = next;
+        }
         finishing |= hud == CF_HUD_FINISH;
         const uint32_t off = (uint32_t)cart->last.bank * BANK + cart->last.addr - 0x4000u;
         const uint16_t size = cart->last.len;
@@ -144,7 +154,9 @@ static void run(cf_esp_t *cart)
     }
     assert(cart->ph == CF_PH_DONE);
     if (cart->st.result == CF_D_OK) {
-        assert(writing && verifying && finishing);
+        if (cart->s_nblk > 1) assert(writing_within_sector);
+        assert(finishing && verifying_header);
+        assert(verify_percent == (cart->j.strm_size - 1024u) * 100u / cart->j.strm_size);
         assert(encode_hud(cart) == CF_HUD_COMPLETE);
     } else {
         assert(encode_hud(cart) == CF_HUD_STOPPED);
@@ -246,5 +258,17 @@ int main(void)
     assert(cart.j.result == CF_D_OK && qualified && cart.n_erase == 65 && header_written);
     assert(cart.n_program_bytes == RomSize + 1 && !memcmp(flash, rom, RomSize));
 
-    puts("DevDay tests passed: flash identity, protection, CFI, source checks, first-use test, journal, and 4 MiB verification.");
+    job.strm_size = 0x8000;
+    make_header(rom, 0);
+    cf_sha256_init(&hash);
+    cf_sha256_update(&hash, rom, job.strm_size);
+    cf_sha256_final(&hash, job.strm_sha);
+    job.strm_crc32 = cf_crc32(0, rom, job.strm_size);
+    start(&cart, &job, devday_id, false);
+    cfi(&cart, 2, 2, 64, 256);
+    run(&cart);
+    assert(cart.j.result == CF_D_OK && !memcmp(flash, rom, job.strm_size));
+    assert(all_ff(flash + job.strm_size, RomSize - job.strm_size));
+
+    puts("DevDay tests passed: flash guards, journal, and 32 KiB/4 MiB writes with byte-based readback progress.");
 }

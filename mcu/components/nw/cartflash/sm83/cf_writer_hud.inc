@@ -15,11 +15,12 @@ DEF HUD_PERCENT EQU HUD_MAP + 9 * 32 + 8
 DEF HUD_WARNING EQU HUD_MAP + 12 * 32 + 2
 DEF HUD_INSERT  EQU HUD_MAP + 14 * 32 + 2
 DEF HUD_WRITE    EQU 2              ; cf_proto.h: plus 0..99 percent
-DEF HUD_VERIFY   EQU 102
-DEF HUD_COMPLETE EQU 103
-DEF HUD_STOPPED  EQU 104
-DEF HUD_FINISH   EQU 105
-DEF HUD_LINK_LOST EQU 106           ; local status while the host does not answer
+DEF HUD_VERIFY   EQU 102            ; plus 0..99 percent
+DEF HUD_COMPLETE EQU 202
+DEF HUD_STOPPED  EQU 203
+DEF HUD_FINISH   EQU 204
+DEF HUD_ERASE    EQU 205
+DEF HUD_LINK_LOST EQU 206           ; local status while the host does not answer
 DEF HUD_PERCENT_GLYPH EQU 37
 DEF HUD_BAR_EMPTY EQU 38
 DEF HUD_BAR_FULL  EQU 39
@@ -54,9 +55,9 @@ HudUpdate:
     cp HUD_VERIFY
     jr c, .phase
     ld de, HudVerifying
-    jr z, .phase
-    ld de, HudComplete
     cp HUD_COMPLETE
+    jr c, .phase
+    ld de, HudComplete
     jr z, .phase
     ld de, HudStopped
     cp HUD_STOPPED
@@ -64,16 +65,25 @@ HudUpdate:
     ld de, HudFinishing
     cp HUD_FINISH
     jr z, .phase
+    ld de, HudErasing
+    cp HUD_ERASE
+    jr z, .phase
     ld de, HudLinkLost
 .phase
     ld hl, HUD_PHASE
     call HudLine
 
     ld a, [vHud]
+    cp HUD_COMPLETE
+    jr z, .complete
     sub HUD_WRITE
     jr c, .noProgress
-    cp 100
+    cp HUD_VERIFY - HUD_WRITE
+    jr c, .split
+    sub HUD_VERIFY - HUD_WRITE
+    cp HUD_COMPLETE - HUD_VERIFY
     jr nc, .noProgress
+.split
     ld c, 0
 .tens
     sub 10
@@ -91,7 +101,10 @@ HudUpdate:
 :   ld [hli], a
     ld a, e
     ld [hli], a
-    ld [hl], HUD_PERCENT_GLYPH
+    ld a, HUD_PERCENT_GLYPH
+    ld [hli], a
+    ld [hl], 0
+.drawBar
     ld hl, HUD_BAR
     ld b, 10
 .bar
@@ -105,16 +118,25 @@ HudUpdate:
     jr nz, .bar
     ret
 
+.complete
+    ld hl, HUD_PERCENT
+    ld a, 2                         ; tile index for 1
+    ld [hli], a
+    dec a                           ; tile index for 0
+    ld [hli], a
+    ld [hli], a
+    ld [hl], HUD_PERCENT_GLYPH
+    ld c, 10
+    call .drawBar
+    jr .clearWarning
 .noProgress
     ld b, 10
     ld hl, HUD_BAR
     call .clear
     ld hl, HUD_PERCENT
-    ld b, 3
+    ld b, 4
     call .clear
     ld a, [vHud]
-    cp HUD_COMPLETE
-    jr z, .clearWarning
     cp HUD_STOPPED
     ret nz
 .clearWarning
@@ -236,8 +258,9 @@ NEWCHARMAP CartHud
     FOR Index, 36
         CHARMAP STRSLICE("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", Index, Index + 1), Index + 1
     ENDR
-HudTitle:     db "   CARTRIDGE    "
+HudTitle:     db " AIRDROP TO CART"
 HudChecking:  db " CHECKING CART  "
+HudErasing:   db " CLEARING CART  "
 HudWriting:   db "  WRITING GAME  "
 HudVerifying: db " VERIFYING GAME "
 HudComplete:  db " WRITE COMPLETE "

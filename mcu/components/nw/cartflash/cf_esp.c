@@ -2642,6 +2642,11 @@ static int airdrop_writer(const cf_esp_t *c)
     return c->armed && c->opt.job == CF_JOB_STREAM && c->opt.strm_src == CF_SRC_AIRDROP;
 }
 
+static uint8_t hud_percent(uint8_t state, uint32_t bytes, uint32_t total)
+{
+    return state + (!total ? 0 : bytes >= total ? 99 : bytes * 100u / total);
+}
+
 static uint8_t writer_hud(const cf_esp_t *c)
 {
     if (!airdrop_writer(c)) return CF_HUD_HIDDEN;
@@ -2649,21 +2654,33 @@ static uint8_t writer_hud(const cf_esp_t *c)
         return c->last.op == CF_D_OK ? CF_HUD_COMPLETE : CF_HUD_STOPPED;
     if (c->ph != CF_PH_STREAM) return CF_HUD_CHECK;
 
+    uint32_t start, boot_bytes;
+    sec_geom(c, 0, &start, &boot_bytes);
+    if (boot_bytes > c->s_wr_end) boot_bytes = c->s_wr_end;
     switch (c->sp) {
-    case SP_BLOCKS:
-        /* Block zero is committed last. Count the finished game sectors only. */
-        return CF_HUD_WRITE + ((c->s_blk - 1u) * 100u) / c->s_nblk;
-    case SP_TAIL:
-        return CF_HUD_VERIFY - 1u;                 /* 99%, before verification */
+    case SP_BLOCKS: {
+        uint32_t size;
+        sec_geom(c, c->s_blk, &start, &size);
+        /* Count bytes after the writer has programmed and compared them. The
+           preceding blank check also advances pos, but it has written nothing. */
+        const uint32_t written = c->step == 2 ? c->pos : start;
+        return hud_percent(CF_HUD_WRITE, written - boot_bytes, c->s_wr_end - boot_bytes);
+    }
     case SP_RAMCLR:
     case SP_BLK0:
         return CF_HUD_FINISH;
     case SP_HASH0:
-    case SP_HASHCART:
-    case SP_BLK0CHK:
         return CF_HUD_VERIFY;
+    case SP_HASHCART:
+        /* The first sector was hashed from the source. It counts as verified
+           only after it has been committed and read back from the cartridge. */
+        return hud_percent(CF_HUD_VERIFY, c->pos - boot_bytes, c->j.strm_size);
+    case SP_BLK0CHK:
+        return hud_percent(CF_HUD_VERIFY, c->j.strm_size - boot_bytes + c->pos, c->j.strm_size);
+    case SP_TAIL:
+        return CF_HUD_ERASE;
     case SP_ERASE0:
-        return c->j.phase == CF_PH_WRITE ? CF_HUD_WRITE : CF_HUD_CHECK;
+        return c->j.phase == CF_PH_WRITE ? CF_HUD_ERASE : CF_HUD_CHECK;
     default:
         return CF_HUD_CHECK;
     }
@@ -2792,7 +2809,7 @@ uint8_t cf_esp_op(void *user, uint8_t op, const uint8_t *body, uint16_t blen,
 void cf_esp_tick(cf_esp_t *c, uint32_t now_ms)
 {
     c->now = now_ms;
-    if (c->done_pending && now_ms - c->done_at > (airdrop_writer(c) ? 2000u : 300u)) {
+    if (c->done_pending && now_ms - c->done_at > (airdrop_writer(c) ? 5000u : 300u)) {
         c->done_pending = 0;
         c->armed = 0;
         c->session = 0;

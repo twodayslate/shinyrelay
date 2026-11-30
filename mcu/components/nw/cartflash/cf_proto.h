@@ -65,10 +65,11 @@
 #define CF_HUD_HIDDEN      0u
 #define CF_HUD_CHECK       1u
 #define CF_HUD_WRITE       2u    /* plus 0..99 percent */
-#define CF_HUD_VERIFY      102u
-#define CF_HUD_COMPLETE    103u
-#define CF_HUD_STOPPED     104u
-#define CF_HUD_FINISH      105u
+#define CF_HUD_VERIFY      102u  /* plus 0..99 percent */
+#define CF_HUD_COMPLETE    202u
+#define CF_HUD_STOPPED     203u
+#define CF_HUD_FINISH      204u
+#define CF_HUD_ERASE       205u
 
 /* CF_NEXT request body: [seq, res, rlen u16, result[rlen]]
  *   seq = the seq of the command this result answers (0 + res HELLO at start)

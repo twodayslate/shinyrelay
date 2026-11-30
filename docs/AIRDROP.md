@@ -70,9 +70,12 @@ Use `airdrop status` to see the receive state and `airdrop stop` to cancel.
   current ROM can be programmed and erased. If none is available, it stops
   before modifying the current ROM. It then programs the game in 1 KiB
   chunks, retains cartridge save RAM, and verifies the ROM before reporting
-  success. Keep the Chromatic powered and the cartridge inserted while it
-  shows the write or verification screen. After an interrupted write, send
-  the same ROM to resume.
+  success. The cartridge screen shows separate writing and verification
+  percentages. The verification bar follows bytes read back from the cartridge,
+  including the boot sector committed at the end. **WRITE COMPLETE** holds at
+  100% for about five seconds before the game boots. Keep the Chromatic powered
+  and the cartridge inserted until the write ends. After an interrupted write,
+  send the same ROM to resume.
 
 Games saved to the internal library or SD card appear under **System → Games**.
 Finder reports progress from the Mac's upload queue. It can reach 100% while
