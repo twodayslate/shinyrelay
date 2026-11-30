@@ -127,11 +127,12 @@ internal game data.
 ```
 
 Once the write completes, open **System → AirDrop**. The installer uses
-`mcu/build/airdrop/mcu_fw.bin` by default. On a fresh checkout, download
-`mcu_fw.bin` from the [AirDrop prerelease](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.5)
-and place it there, or pass `--image /path/to/mcu_fw.bin` to each install command.
-You can also build it with the command below. Use `install --official` for the
-cached public Shiny Relay release.
+`mcu/build/airdrop/mcu_fw.bin` by default. Build the Local Wi-Fi firmware
+from this branch with the command below. The older
+[AirDrop prerelease](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.5)
+has the Finder receiver. To use an image from another path, pass
+`--image /path/to/mcu_fw.bin` to each install command. Use
+`install --official` for the cached public Shiny Relay release.
 
 ### Back up and restore
 
