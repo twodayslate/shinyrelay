@@ -9,7 +9,9 @@ approved transfer can continue if the menu closes. The console shows **Waiting
 for ROM** until the sender starts its upload, then shows a percentage once it
 knows the ROM size. If the transfer fails, the console shows the receive error.
 Press **B** in the AirDrop menu to cancel before the transfer finishes receiving.
-The Chromatic announces its AirDrop service as soon as it hears nearby devices.
+Each listen window advertises a fresh AirDrop service once the receiver is
+ready. The service refreshes while listening and expires shortly after stopping
+if Finder misses the final announcement.
 Finder can still take several seconds to connect on a fresh listen window.
 If Finder has trouble finding Chromatic or getting an approval prompt, run
 `./tools/chromatic-airdrop browse` from the project root before retrying. On a
@@ -172,10 +174,12 @@ The ESP32 cross-build, AirDrop advertisement encoding, and DvZip/CPIO decoder
 passed their checks. The app-only USB install, reboot, and AirDrop listener
 passed on a physical Chromatic with FPGA 18.36. Finder on macOS 27.2.1 listed
 **Chromatic** under **Other Devices** with the Mac's Wi-Fi on Auto and no
-Mac discovery helper running. In three tests, the Chromatic sent its first
-identity reply about 10–12 seconds after starting the listener, compared with
-46 seconds in one run before adding service announcements. Finder can time out
-and retry before the console appears. A 32 KiB homebrew ROM transferred from Finder
+Mac discovery helper running. With a fresh service identity and the connection
+retry fix, the first identity reply arrived about 6, 9, and 12 seconds after
+starting the listener in three hardware tests. One run needed a Finder retry
+before the console appeared. The receiver also completed a controlled retry
+after a completed TLS connection reset before sending its request.
+A 32 KiB homebrew ROM transferred from Finder
 to **Play Now** with the Mac's Wi-Fi on Auto. Saving to the device library and
 SD card still needs end-to-end testing. The receiver uses the nearby-device
 mode with a temporary certificate and local approval.

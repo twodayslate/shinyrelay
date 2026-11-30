@@ -42,9 +42,9 @@ static const uint16_t AIRDROP_PORT = 8770;
 #define AD_DNS_T_SRV   33
 #define AD_DNS_T_ANY  255
 
-/* The TTL our PTR records carry (build_mdns_msg writes 0x1194). 7.1's condition is that
-   the known answer's remaining TTL is at least half of ours. */
-#define AD_DNSSD_PTR_TTL 4500
+/* The listener refreshes these records while open. Expire them promptly if a
+   receiver misses the goodbye. RFC 6762 §7.1 uses half the advertised TTL. */
+#define AD_DNSSD_TTL 20
 
 /* A name may not chase more than this many compression pointers. A malformed message
    can point a name at itself; without a cap that is an infinite loop on the frame task. */
@@ -205,7 +205,7 @@ static bool ad_dnssd_known_answer_suppresses(const uint8_t *m, int mlen,
         if (at != AD_DNS_T_PTR) continue;
         if (!ad_dns_name_eq(m, mlen, aname, AD_DNSSD_PTRS[k].service)) continue;
         /* 7.1: only suppress while the known answer still has half our TTL. */
-        if (ttl * 2u < (uint32_t)AD_DNSSD_PTR_TTL) continue;
+        if (ttl < AD_DNSSD_TTL / 2) continue;
         if (ad_dns_name_eq2(m, mlen, rdata, lab, rest)) { suppressed++; break; }
       }
       break;                                            /* one service per question */

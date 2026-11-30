@@ -62,6 +62,7 @@ struct AwdlMifParams {
   const char    *instance;       /* 12-hex service instance and host label. EXACTLY 12
                                     characters: the service_response TLVs write it with
                                     a hand-written length byte of 0x0C. */
+  bool          advertise_airdrop;
   uint32_t tsf_us;               /* phy_tx and target_tx: our clock at the instant the
                                     frame goes on air. Receivers pair their rx timestamp
                                     with phy_tx, so this is what their phase estimate
@@ -165,46 +166,48 @@ static size_t awdl_build_mif(uint8_t *b, size_t cap, const struct AwdlMifParams 
   b[p++]=0x06; b[p++]=0x09; b[p++]=0x00;
   memset(&b[p],0,9); p+=9;
 
-  // ---- service_response (type 2) x3: announce our _airdrop._tcp AS AN AWDL PEER
-  // (E3). This is the layer we were missing: we advertised _airdrop only via the
-  // mDNS DATA frame, but Apple peers announce their DNS-SD services INSIDE the
-  // action frame here, and iOS builds its AirDrop-peer candidate list from it.
-  // AWDL name compression = fixed dictionary: _airdrop._tcp.local=C0 07,
-  // local=C0 0C, root=C0 00. Record = name_len(LE)|name|type(1B)|data_len(LE)|
-  // class(2B)|rdata. VALIDATED byte-for-byte against a real Mac's on-air type-2
-  // TLVs we sniffed on Device2 (class=00 00 confirmed; PTR rdata ends C0 00 like
-  // the real device, NOT C0 07). SRV target = <instance>.local (a host we DO
-  // answer AAAA for), unlike the Mac's UUID.local. (Wireshark packet-awdl.c was
-  // read-only reference; nothing vendored -- org policy.)
-  // PTR: _airdrop._tcp.local -> <instance>
-  b[p++]=0x02; b[p++]=0x18; b[p++]=0x00;           // type2, TLV len=24 (LE)
-  b[p++]=0x03; b[p++]=0x00;                         // name_len=3 (2 name +1 type)
-  b[p++]=0xC0; b[p++]=0x07;                         // owner=_airdrop._tcp.local
-  b[p++]=0x0C;                                     // PTR
-  b[p++]=0x0F; b[p++]=0x00;                         // data_len=15
-  b[p++]=0x00; b[p++]=0x00;                         // class (real=00 00)
-  b[p++]=0x0C; memcpy(&b[p],m->instance,12); p+=12; // <instance>
-  b[p++]=0xC0; b[p++]=0x00;                         // root (mimic real Mac)
-  // SRV: <instance>._airdrop._tcp.local -> port 8770, target <instance>.local
-  b[p++]=0x02; b[p++]=0x2B; b[p++]=0x00;           // type2, TLV len=43 (LE)
-  b[p++]=0x10; b[p++]=0x00;                         // name_len=16
-  b[p++]=0x0C; memcpy(&b[p],m->instance,12); p+=12; b[p++]=0xC0; b[p++]=0x07;
-  b[p++]=0x21;                                     // SRV
-  b[p++]=0x15; b[p++]=0x00;                         // data_len=21
-  b[p++]=0x00; b[p++]=0x00;                         // class
-  b[p++]=0x00; b[p++]=0x00;                         // priority (BE)
-  b[p++]=0x00; b[p++]=0x00;                         // weight (BE)
-  b[p++]=0x22; b[p++]=0x42;                         // port 8770 (BE)
-  b[p++]=0x0C; memcpy(&b[p],m->instance,12); p+=12; b[p++]=0xC0; b[p++]=0x0C; // target <instance>.local
-  // TXT: use the same string as the mDNS announcement.
-  const size_t txt_len = sizeof AD_AIRDROP_TXT - 1;
-  b[p++]=0x02; b[p++]=(uint8_t)(23 + txt_len); b[p++]=0x00; // type2, TLV length
-  b[p++]=0x10; b[p++]=0x00;                         // name_len=16
-  b[p++]=0x0C; memcpy(&b[p],m->instance,12); p+=12; b[p++]=0xC0; b[p++]=0x07;
-  b[p++]=0x10;                                     // TXT
-  b[p++]=(uint8_t)(1 + txt_len); b[p++]=0x00;       // data_len
-  b[p++]=0x00; b[p++]=0x00;                         // class
-  b[p++]=(uint8_t)txt_len; memcpy(&b[p], AD_AIRDROP_TXT, txt_len); p+=txt_len;
+  if (m->advertise_airdrop) {
+    // ---- service_response (type 2) x3: announce our _airdrop._tcp AS AN AWDL PEER
+    // (E3). This is the layer we were missing: we advertised _airdrop only via the
+    // mDNS DATA frame, but Apple peers announce their DNS-SD services INSIDE the
+    // action frame here, and iOS builds its AirDrop-peer candidate list from it.
+    // AWDL name compression = fixed dictionary: _airdrop._tcp.local=C0 07,
+    // local=C0 0C, root=C0 00. Record = name_len(LE)|name|type(1B)|data_len(LE)|
+    // class(2B)|rdata. VALIDATED byte-for-byte against a real Mac's on-air type-2
+    // TLVs we sniffed on Device2 (class=00 00 confirmed; PTR rdata ends C0 00 like
+    // the real device, NOT C0 07). SRV target = <instance>.local (a host we DO
+    // answer AAAA for), unlike the Mac's UUID.local. (Wireshark packet-awdl.c was
+    // read-only reference; nothing vendored -- org policy.)
+    // PTR: _airdrop._tcp.local -> <instance>
+    b[p++]=0x02; b[p++]=0x18; b[p++]=0x00;           // type2, TLV len=24 (LE)
+    b[p++]=0x03; b[p++]=0x00;                         // name_len=3 (2 name +1 type)
+    b[p++]=0xC0; b[p++]=0x07;                         // owner=_airdrop._tcp.local
+    b[p++]=0x0C;                                     // PTR
+    b[p++]=0x0F; b[p++]=0x00;                         // data_len=15
+    b[p++]=0x00; b[p++]=0x00;                         // class (real=00 00)
+    b[p++]=0x0C; memcpy(&b[p],m->instance,12); p+=12; // <instance>
+    b[p++]=0xC0; b[p++]=0x00;                         // root (mimic real Mac)
+    // SRV: <instance>._airdrop._tcp.local -> port 8770, target <instance>.local
+    b[p++]=0x02; b[p++]=0x2B; b[p++]=0x00;           // type2, TLV len=43 (LE)
+    b[p++]=0x10; b[p++]=0x00;                         // name_len=16
+    b[p++]=0x0C; memcpy(&b[p],m->instance,12); p+=12; b[p++]=0xC0; b[p++]=0x07;
+    b[p++]=0x21;                                     // SRV
+    b[p++]=0x15; b[p++]=0x00;                         // data_len=21
+    b[p++]=0x00; b[p++]=0x00;                         // class
+    b[p++]=0x00; b[p++]=0x00;                         // priority (BE)
+    b[p++]=0x00; b[p++]=0x00;                         // weight (BE)
+    b[p++]=0x22; b[p++]=0x42;                         // port 8770 (BE)
+    b[p++]=0x0C; memcpy(&b[p],m->instance,12); p+=12; b[p++]=0xC0; b[p++]=0x0C; // target <instance>.local
+    // TXT: use the same string as the mDNS announcement.
+    const size_t txt_len = sizeof AD_AIRDROP_TXT - 1;
+    b[p++]=0x02; b[p++]=(uint8_t)(23 + txt_len); b[p++]=0x00; // type2, TLV length
+    b[p++]=0x10; b[p++]=0x00;                         // name_len=16
+    b[p++]=0x0C; memcpy(&b[p],m->instance,12); p+=12; b[p++]=0xC0; b[p++]=0x07;
+    b[p++]=0x10;                                     // TXT
+    b[p++]=(uint8_t)(1 + txt_len); b[p++]=0x00;       // data_len
+    b[p++]=0x00; b[p++]=0x00;                         // class
+    b[p++]=(uint8_t)txt_len; memcpy(&b[p], AD_AIRDROP_TXT, txt_len); p+=txt_len;
+  }
 
   // ---- ht_capabilities (type 7) content=8 ----
   b[p++]=0x07; b[p++]=0x08; b[p++]=0x00;

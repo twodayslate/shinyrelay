@@ -310,6 +310,21 @@ struct Connection {
                       nullptr, &timeout) >= 0 && active();
     }
 
+    int readRecord()
+    {
+        const int count = mbedtls_ssl_read(&ssl, buffer, sizeof buffer);
+        if (count > 0) {
+            pending = count;
+            offset = 0;
+        } else if (count != MBEDTLS_ERR_SSL_WANT_READ && count != MBEDTLS_ERR_SSL_WANT_WRITE) {
+            readError = count;
+            if (count != 0 && count != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
+                printf("airdrop: TLS read failed (%d), largest heap block %zu\n", count,
+                       heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        }
+        return count;
+    }
+
     int read(uint8_t *dst, size_t size)
     {
         if (!active()) return -1;
@@ -317,18 +332,10 @@ struct Connection {
             int count;
             do {
                 if (!active()) return -1;
-                count = mbedtls_ssl_read(&ssl, buffer, sizeof buffer);
+                count = readRecord();
                 if (!waitForIo(count)) return -1;
             } while (count == MBEDTLS_ERR_SSL_WANT_READ || count == MBEDTLS_ERR_SSL_WANT_WRITE);
-            if (count <= 0) {
-                readError = count;
-                if (count != 0 && count != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
-                    printf("airdrop: TLS read failed (%d), largest heap block %zu\n", count,
-                           heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-                return -1;
-            }
-            pending = count;
-            offset = 0;
+            if (count <= 0) return -1;
         }
         const size_t take = std::min(size, pending - offset);
         memcpy(dst, buffer + offset, take);
@@ -979,6 +986,7 @@ struct Receiver {
         int64_t lastRead = 0;
         int64_t handshakeStart = 0;
         int result = MBEDTLS_ERR_SSL_WANT_READ;
+        bool tlsReady = false;
         bool awaitingUpload = false;
         while (!stop && !game.size && !cartArchive.ready && !receiveError && esp_timer_get_time() < std::max(end, permissionUntil)) {
             fd_set readable, writable;
@@ -1008,7 +1016,7 @@ struct Receiver {
                 awaitingUpload = false;
             }
             if (connection) {
-                FD_SET(connection->fd, !awaitingUpload && result == MBEDTLS_ERR_SSL_WANT_WRITE ? &writable : &readable);
+                FD_SET(connection->fd, result == MBEDTLS_ERR_SSL_WANT_WRITE ? &writable : &readable);
                 lastFd = std::max(lastFd, connection->fd);
             }
             timeval timeout{0, 100000};
@@ -1031,32 +1039,44 @@ struct Receiver {
                 if (entry.hello && (!awaitingUpload || fromApprovedPeer(entry.peer)) &&
                     (!candidate || entry.accepted > candidate->accepted)) candidate = &entry;
             }
-            if (connection && FD_ISSET(connection->fd, &readable)) lastRead = now;
-            if (awaitingUpload && (FD_ISSET(connection->fd, &readable) || connection->offset < connection->pending ||
-                                   mbedtls_ssl_check_pending(&connection->ssl))) {
-                awaitingUpload = handle(*connection, peer, until);
-                if (!awaitingUpload) connection.reset();
+            const bool hasInput = connection && FD_ISSET(connection->fd, &readable);
+            const bool hasIo = connection && (hasInput || FD_ISSET(connection->fd, &writable));
+            if (hasInput) lastRead = now;
+            if (connection && tlsReady && (hasIo || connection->offset < connection->pending ||
+                                           mbedtls_ssl_check_pending(&connection->ssl))) {
+                // Keep other TCP candidates until Finder uses the negotiated connection.
+                // A completed TLS handshake may be a probe or an abandoned attempt.
+                const bool requestBuffered = connection->offset < connection->pending;
+                // Let handle reserve the record buffer before an approved upload reads.
+                result = requestBuffered || fromApprovedPeer(peer) ? 1 : connection->readRecord();
+                if (result > 0) {
+                    for (auto &entry : pending) entry.closeSocket();
+                    result = 0;
+                    awaitingUpload = handle(*connection, peer, until);
+                    if (!awaitingUpload) connection.reset();
+                } else if (result != MBEDTLS_ERR_SSL_WANT_READ && result != MBEDTLS_ERR_SSL_WANT_WRITE) {
+                    connection.reset();
+                    awaitingUpload = false;
+                }
             } else if (candidate && (!connection || awaitingUpload ||
-                                     (candidate->accepted > accepted && now - lastRead >= HandshakeIdle))) {
+                                     ((tlsReady || candidate->accepted > accepted) && now - lastRead >= HandshakeIdle))) {
                 awaitingUpload = false;
+                tlsReady = false;
                 connection.emplace(candidate->fd, std::min(until, now + HandshakeTimeout));
                 candidate->fd = -1;
                 peer = candidate->peer;
                 accepted = candidate->accepted;
                 lastRead = handshakeStart = now;
                 result = connection->start(server);
-            } else if (connection && !awaitingUpload &&
-                       (FD_ISSET(connection->fd, &readable) || FD_ISSET(connection->fd, &writable))) {
+            } else if (hasIo && !tlsReady) {
                 result = connection->handshake();
             }
-            if (connection && !awaitingUpload && result == 0) {
-                for (auto &entry : pending) entry.closeSocket();
+            if (connection && !tlsReady && result == 0) {
+                tlsReady = true;
                 printf("airdrop: TLS ready in %lu ms, %lu ms processing\n",
                        static_cast<unsigned long>((esp_timer_get_time() - handshakeStart) / 1000),
                        static_cast<unsigned long>(connection->handshakeWork / 1000));
-                awaitingUpload = handle(*connection, peer, until);
-                if (!awaitingUpload) connection.reset();
-            } else if (connection && !awaitingUpload && result != MBEDTLS_ERR_SSL_WANT_READ &&
+            } else if (connection && !tlsReady && result != MBEDTLS_ERR_SSL_WANT_READ &&
                        result != MBEDTLS_ERR_SSL_WANT_WRITE) {
                 printf("airdrop: TLS handshake failed (%d)\n", result);
                 connection.reset();

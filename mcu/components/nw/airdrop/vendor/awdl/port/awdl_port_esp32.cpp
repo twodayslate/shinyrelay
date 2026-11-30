@@ -126,6 +126,7 @@ static bool     awdl_win_phase(const struct AwdlWinState *w, int64_t *out);
 static volatile bool  g_in_tap = false;
 static std::atomic<awdl_rx_tap_fn> g_rx_tap{nullptr};
 static std::atomic<awdl_presence_tap_fn> g_presence_tap{nullptr};
+static std::atomic_bool g_advertise_airdrop{false};
 static void          *g_rx_tap_ctx = nullptr;
 static void build_awdl_data_at(uint8_t *buf, const uint8_t *dst_mac, uint16_t ethertype,
                                int iplen, uint16_t seq);
@@ -1498,6 +1499,7 @@ static size_t build_mif(uint8_t *b, const uint8_t *src, const uint8_t *master,
   m.src            = src;
   m.master         = master;
   m.instance       = g_instance;
+  m.advertise_airdrop = g_advertise_airdrop.load();
   m.tsf_us         = (uint32_t)t;
   m.metric         = s.metric;
   m.master_counter = s.master_counter;
@@ -1629,6 +1631,10 @@ int awdl_rx_tap_set(awdl_rx_tap_fn fn, void *ctx) {
 
 void awdl_presence_tap_set(awdl_presence_tap_fn fn) {
   g_presence_tap.store(fn, std::memory_order_release);
+}
+
+void awdl_advertise_airdrop(bool enabled) {
+  g_advertise_airdrop.store(enabled);
 }
 
 /* --- the announce hook -------------------------------------------------------------
@@ -2341,9 +2347,13 @@ esp_err_t awdl_begin(void) {
   /* wifi_probe_init() derived the locally-administered AWDL identity and installed that
      exact address on WIFI_IF_AP before enabling it, so the hardware can ACK frames sent
      to the same MAC that the software path advertises. */
+  // The listener creates a new TLS identity each time. Give it a fresh DNS-SD
+  // identity too, so Finder does not reuse a previous endpoint or retry timer.
+  uint8_t service_id[6];
+  esp_fill_random(service_id, sizeof service_id);
   snprintf(g_instance, sizeof(g_instance), "%02x%02x%02x%02x%02x%02x",
-           g_awdl_mac[0], g_awdl_mac[1], g_awdl_mac[2],
-           g_awdl_mac[3], g_awdl_mac[4], g_awdl_mac[5]);
+           service_id[0], service_id[1], service_id[2],
+           service_id[3], service_id[4], service_id[5]);
   /* fe80::EUI-64 of that MAC. Derived here, synchronously, and never taken from lwIP's
    * asynchronous link-local: the reverse order opens a boot window in which the identity
    * is zeros. The IDENT line in the diagnostics example VERIFIES the two agree. */
@@ -2430,6 +2440,7 @@ esp_err_t awdl_end(void) {
   g_proc_started = false;
   awdl_rx_tap_set(nullptr, nullptr);
   awdl_presence_tap_set(nullptr);
+  awdl_advertise_airdrop(false);
   g_next_mif_cb.store(nullptr);
 
   /* 2. The radio. Promiscuous off FIRST: sniffer_cb writes into the frame ring from the

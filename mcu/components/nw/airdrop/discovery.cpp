@@ -72,6 +72,7 @@ static void put_ttl(uint8_t *&p, uint16_t ttl) {
 
 static int build_mdns_msg(uint8_t *d, bool goodbye) {
   uint8_t *p = d;
+  const uint16_t ttl = goodbye ? 0 : AD_DNSSD_TTL;
   *p++ = 0; *p++ = 0;
   *p++ = 0x84; *p++ = 0x00;
   *p++ = 0; *p++ = 0;
@@ -86,13 +87,13 @@ static int build_mdns_msg(uint8_t *d, bool goodbye) {
 
   p = put_dnsname(p, "_airdrop._tcp.local");
   *p++ = 0; *p++ = 12; *p++ = 0x00; *p++ = 0x01;
-  put_ttl(p, goodbye ? 0 : AD_DNSSD_PTR_TTL);
+  put_ttl(p, ttl);
   rl = p; p += 2; rs = p; p = put_dnsname(p, inst);
   { uint16_t n = p - rs; rl[0] = n >> 8; rl[1] = n; }
 
   p = put_dnsname(p, inst);
   *p++ = 0; *p++ = 33; *p++ = 0x80; *p++ = 0x01;
-  put_ttl(p, goodbye ? 0 : 120);
+  put_ttl(p, ttl);
   rl = p; p += 2; rs = p;
   *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;
   *p++ = AIRDROP_PORT >> 8; *p++ = AIRDROP_PORT & 0xff;
@@ -101,7 +102,7 @@ static int build_mdns_msg(uint8_t *d, bool goodbye) {
 
   p = put_dnsname(p, inst);
   *p++ = 0; *p++ = 16; *p++ = 0x80; *p++ = 0x01;
-  put_ttl(p, goodbye ? 0 : 120);
+  put_ttl(p, ttl);
   rl = p; p += 2; rs = p;
   const size_t txtLength = sizeof AD_AIRDROP_TXT - 1;
   *p++ = txtLength; memcpy(p, AD_AIRDROP_TXT, txtLength); p += txtLength;
@@ -109,12 +110,12 @@ static int build_mdns_msg(uint8_t *d, bool goodbye) {
 
   p = put_dnsname(p, host);
   *p++ = 0; *p++ = 28; *p++ = 0x80; *p++ = 0x01;
-  put_ttl(p, goodbye ? 0 : 120);
+  put_ttl(p, ttl);
   *p++ = 0; *p++ = 16; memcpy(p, g_id.ll, 16); p += 16;
 
   p = put_dnsname(p, host);
   *p++ = 0; *p++ = 47; *p++ = 0x80; *p++ = 0x01;
-  put_ttl(p, goodbye ? 0 : 120);
+  put_ttl(p, ttl);
   rl = p; p += 2; rs = p;
   p = put_dnsname(p, host);
   *p++ = 0x00; *p++ = 0x04; *p++ = 0x00; *p++ = 0x00; *p++ = 0x00; *p++ = 0x08;
@@ -122,7 +123,7 @@ static int build_mdns_msg(uint8_t *d, bool goodbye) {
 
   p = put_dnsname(p, inst);
   *p++ = 0; *p++ = 47; *p++ = 0x80; *p++ = 0x01;
-  put_ttl(p, goodbye ? 0 : 120);
+  put_ttl(p, ttl);
   rl = p; p += 2; rs = p;
   p = put_dnsname(p, inst);
   *p++ = 0x00; *p++ = 0x05; *p++ = 0x00; *p++ = 0x00; *p++ = 0x80; *p++ = 0x00; *p++ = 0x40;
@@ -228,6 +229,7 @@ void AirDropStartDiscovery(const AwdlIdentity &identity)
     replyLength = build_mdns_ip6(reply, false);
     awdl_rx_tap_set(onFrame, nullptr);
     awdl_presence_tap_set(announcePeer);
+    awdl_advertise_airdrop(true);
 }
 
 void AirDropPauseAnnouncements()
@@ -240,6 +242,7 @@ unsigned AirDropAnnouncements() { return advertisements; }
 void AirDropStopDiscovery()
 {
     stopping = true;
+    awdl_advertise_airdrop(false);
     awdl_presence_tap_set(nullptr);
     awdl_rx_tap_set(nullptr, nullptr);
     const int64_t deadline = esp_timer_get_time() + 1500000;
