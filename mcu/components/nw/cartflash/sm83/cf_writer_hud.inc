@@ -1,0 +1,293 @@
+; The Game Boy LCD remains available after the menu closes and the writer takes
+; over. Only AirDrop enables this screen. No part of it reads or writes the cart.
+DEF HUD_LCDC EQU $FF40
+DEF HUD_SCY  EQU $FF42
+DEF HUD_SCX  EQU $FF43
+DEF HUD_LY   EQU $FF44
+DEF HUD_BGP  EQU $FF47
+DEF HUD_VBK  EQU $FF4F
+DEF HUD_BCPS EQU $FF68
+DEF HUD_BCPD EQU $FF69
+DEF HUD_MAP  EQU $9800
+DEF HUD_PHASE   EQU HUD_MAP + 6 * 32 + 2
+DEF HUD_BAR     EQU HUD_MAP + 8 * 32 + 5
+DEF HUD_PERCENT EQU HUD_MAP + 9 * 32 + 8
+DEF HUD_WARNING EQU HUD_MAP + 12 * 32 + 2
+DEF HUD_INSERT  EQU HUD_MAP + 14 * 32 + 2
+DEF HUD_WRITE    EQU 2              ; cf_proto.h: plus 0..99 percent
+DEF HUD_VERIFY   EQU 102
+DEF HUD_COMPLETE EQU 103
+DEF HUD_STOPPED  EQU 104
+DEF HUD_FINISH   EQU 105
+DEF HUD_LINK_LOST EQU 106           ; local status while the host does not answer
+DEF HUD_PERCENT_GLYPH EQU 37
+DEF HUD_BAR_EMPTY EQU 38
+DEF HUD_BAR_FULL  EQU 39
+
+; Draw at most once per change, with every live tile map write in VBlank.
+; A malfunctioning LCD must never block the writer.
+HudUpdate:
+    and a
+    ret z
+    ld b, a
+    ld a, [vHud]
+    cp b
+    ret z
+    and a
+    jr nz, .wait
+    push bc
+    call HudInit
+    pop bc
+    ret nc
+.wait
+    push bc
+    call HudVBlank
+    pop bc
+    ret nc
+
+    ld a, b
+    ld [vHud], a
+    ld de, HudChecking
+    cp HUD_WRITE
+    jr c, .phase
+    ld de, HudWriting
+    cp HUD_VERIFY
+    jr c, .phase
+    ld de, HudVerifying
+    jr z, .phase
+    ld de, HudComplete
+    cp HUD_COMPLETE
+    jr z, .phase
+    ld de, HudStopped
+    cp HUD_STOPPED
+    jr z, .phase
+    ld de, HudFinishing
+    cp HUD_FINISH
+    jr z, .phase
+    ld de, HudLinkLost
+.phase
+    ld hl, HUD_PHASE
+    call HudLine
+
+    ld a, [vHud]
+    sub HUD_WRITE
+    jr c, .noProgress
+    cp 100
+    jr nc, .noProgress
+    ld c, 0
+.tens
+    sub 10
+    jr c, .digits
+    inc c
+    jr .tens
+.digits
+    add 11                         ; undo the last subtraction and add tile index of zero
+    ld e, a
+    ld hl, HUD_PERCENT
+    ld a, c
+    and a
+    jr z, :+
+    inc a
+:   ld [hli], a
+    ld a, e
+    ld [hli], a
+    ld [hl], HUD_PERCENT_GLYPH
+    ld hl, HUD_BAR
+    ld b, 10
+.bar
+    ld a, HUD_BAR_EMPTY
+    dec c
+    bit 7, c
+    jr nz, :+
+    ld a, HUD_BAR_FULL
+:   ld [hli], a
+    dec b
+    jr nz, .bar
+    ret
+
+.noProgress
+    ld b, 10
+    ld hl, HUD_BAR
+    call .clear
+    ld hl, HUD_PERCENT
+    ld b, 3
+    call .clear
+    ld a, [vHud]
+    cp HUD_COMPLETE
+    jr z, .clearWarning
+    cp HUD_STOPPED
+    ret nz
+.clearWarning
+    ld hl, HUD_WARNING
+    ld b, 16
+    call .clear
+    ld hl, HUD_INSERT
+    ld b, 16
+.clear
+    xor a
+:   ld [hli], a
+    dec b
+    jr nz, :-
+    ret
+
+HudInit:
+    ldh a, [HUD_LCDC]
+    bit 7, a
+    jr z, .off
+    call HudVBlank
+    ret nc
+.off
+    xor a
+    ldh [HUD_LCDC], a
+    ldh [HUD_SCX], a
+    ldh [HUD_SCY], a
+    ldh [HUD_VBK], a
+    ld a, $E4
+    ldh [HUD_BGP], a
+    ld a, $80                      ; palette 0, autoincrement
+    ldh [HUD_BCPS], a
+    ld hl, HudColors
+    ld b, 8
+:   ld a, [hli]
+    ldh [HUD_BCPD], a
+    dec b
+    jr nz, :-
+    ld de, HudTiles
+    ld hl, $8000
+    ld b, (HudTilesEnd - HudTiles) / 8
+.tile
+    ld c, 8
+:   ld a, [de]
+    inc de
+    ld [hli], a
+    ld [hli], a                    ; color 3 for ink, 0 for paper
+    dec c
+    jr nz, :-
+    dec b
+    jr nz, .tile
+    ld hl, HUD_MAP
+    ld bc, 32 * 32
+:   xor a
+    ld [hli], a
+    dec bc
+    ld a, b
+    or c
+    jr nz, :-
+    ; Clear tile attributes in CGB mode. In DMG mode VBK reads as $FF.
+    ld a, 1
+    ldh [HUD_VBK], a
+    ldh a, [HUD_VBK]
+    cp $FF
+    jr z, .text
+    ld hl, HUD_MAP
+    ld bc, 32 * 32
+:   xor a
+    ld [hli], a
+    dec bc
+    ld a, b
+    or c
+    jr nz, :-
+.text
+    xor a
+    ldh [HUD_VBK], a
+    ld hl, HUD_MAP + 3 * 32 + 2
+    ld de, HudTitle
+    call HudLine
+    ld hl, HUD_WARNING
+    ld de, HudWarning
+    call HudLine
+    ld hl, HUD_INSERT
+    ld de, HudInsert
+    call HudLine
+    ld a, $91                      ; LCD on, unsigned tiles, background only
+    ldh [HUD_LCDC], a
+    scf
+    ret
+
+HudVBlank:
+    ld bc, 4096
+:   ldh a, [HUD_LY]
+    cp 144
+    jr z, .ready
+    dec bc
+    ld a, b
+    or c
+    jr nz, :-
+    ret
+.ready
+    scf
+    ret
+
+HudLine:
+    ld b, 16
+:   ld a, [de]
+    inc de
+    ld [hli], a
+    dec b
+    jr nz, :-
+    ret
+
+HudColors:
+    dw $7FFF, $56B5, $318C, $1084
+
+PUSHC
+NEWCHARMAP CartHud
+    CHARMAP " ", 0
+    FOR Index, 36
+        CHARMAP STRSLICE("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", Index, Index + 1), Index + 1
+    ENDR
+HudTitle:     db "   CARTRIDGE    "
+HudChecking:  db " CHECKING CART  "
+HudWriting:   db "  WRITING GAME  "
+HudVerifying: db " VERIFYING GAME "
+HudComplete:  db " WRITE COMPLETE "
+HudStopped:   db " WRITE STOPPED  "
+HudFinishing: db " FINISHING GAME "
+HudLinkLost:  db "  LINK STALLED  "
+HudWarning:   db "DO NOT TURN OFF "
+HudInsert:    db " KEEP CART IN   "
+POPC
+
+; 1bpp 8x8 tiles adapted from the menu's Chibit MR glyphs.
+HudTiles:
+    db $00, $00, $00, $00, $00, $00, $00, $00 ; space
+    db $00, $18, $24, $24, $24, $24, $18, $00 ; 0
+    db $00, $08, $18, $08, $08, $08, $08, $00 ; 1
+    db $00, $18, $24, $04, $08, $10, $3C, $00 ; 2
+    db $00, $18, $24, $0C, $04, $24, $18, $00 ; 3
+    db $00, $08, $18, $28, $3C, $08, $08, $00 ; 4
+    db $00, $3C, $20, $38, $04, $24, $18, $00 ; 5
+    db $00, $18, $20, $38, $24, $24, $18, $00 ; 6
+    db $00, $3C, $24, $08, $08, $10, $10, $00 ; 7
+    db $00, $18, $24, $18, $24, $24, $18, $00 ; 8
+    db $00, $18, $24, $24, $1C, $04, $18, $00 ; 9
+    db $00, $10, $28, $44, $7C, $44, $44, $00 ; A
+    db $00, $78, $44, $78, $44, $44, $78, $00 ; B
+    db $00, $38, $44, $40, $40, $44, $38, $00 ; C
+    db $00, $70, $48, $44, $44, $48, $70, $00 ; D
+    db $00, $7C, $44, $70, $40, $44, $7C, $00 ; E
+    db $00, $7C, $44, $40, $78, $40, $40, $00 ; F
+    db $00, $38, $44, $40, $5C, $44, $38, $00 ; G
+    db $00, $44, $44, $7C, $44, $44, $44, $00 ; H
+    db $00, $38, $10, $10, $10, $10, $38, $00 ; I
+    db $00, $7C, $08, $08, $48, $48, $30, $00 ; J
+    db $00, $44, $44, $78, $48, $44, $44, $00 ; K
+    db $00, $40, $40, $40, $40, $44, $7C, $00 ; L
+    db $00, $44, $6C, $54, $44, $44, $44, $00 ; M
+    db $00, $44, $64, $54, $54, $4C, $44, $00 ; N
+    db $00, $38, $44, $44, $44, $44, $38, $00 ; O
+    db $00, $78, $44, $44, $78, $40, $40, $00 ; P
+    db $00, $38, $44, $44, $5C, $64, $3A, $00 ; Q
+    db $00, $78, $44, $44, $78, $48, $44, $00 ; R
+    db $00, $38, $44, $78, $04, $44, $38, $00 ; S
+    db $00, $7C, $54, $10, $10, $10, $38, $00 ; T
+    db $00, $EE, $44, $44, $44, $44, $38, $00 ; U
+    db $00, $EE, $44, $44, $28, $28, $10, $00 ; V
+    db $00, $44, $44, $44, $54, $6C, $44, $00 ; W
+    db $00, $24, $24, $18, $24, $24, $24, $00 ; X
+    db $00, $44, $44, $28, $10, $10, $10, $00 ; Y
+    db $00, $7C, $04, $08, $10, $24, $7C, $00 ; Z
+    db $00, $0C, $0A, $0A, $38, $78, $30, $00 ; %
+    db $00, $FF, $00, $00, $00, $00, $FF, $00 ; empty segment
+    db $00, $FF, $FF, $FF, $FF, $FF, $FF, $00 ; filled segment
+HudTilesEnd:

@@ -61,6 +61,14 @@
 #define CF_BUF         0xD000u   /* 4 KiB data buffer, D000-DFFF */
 #define CF_BUF_SIZE    4096u
 #define CF_WRITER_VER  1u
+#define CF_WRITER_HUD_OFFSET 6u  /* optional initial display state in the bundled writer image */
+#define CF_HUD_HIDDEN      0u
+#define CF_HUD_CHECK       1u
+#define CF_HUD_WRITE       2u    /* plus 0..99 percent */
+#define CF_HUD_VERIFY      102u
+#define CF_HUD_COMPLETE    103u
+#define CF_HUD_STOPPED     104u
+#define CF_HUD_FINISH      105u
 
 /* CF_NEXT request body: [seq, res, rlen u16, result[rlen]]
  *   seq = the seq of the command this result answers (0 + res HELLO at start)
@@ -81,7 +89,7 @@
 /* CF_NEXT answer body: [seq, cmd, args[16], data...]; every command uses the same
  * argument layout (fields it does not need are 0):
  *   0 mbc  1-2 bank  3-4 addr  5-6 len  7 flags  8 cmdset  9 op  10-11 tmo
- *   12 cfi_mode  13-14 cfi_addr  15 0
+ *   12 cfi_mode  13-14 cfi_addr  15 writer HUD state (CF_HUD_*)
  * Flash address F maps as bank = F >> 14, CPU addr = 0x4000 + (F & 0x3FFF) (MBC5).
  * A chunk never crosses a 16 KiB bank. */
 #define CF_ANS_HDR  2u

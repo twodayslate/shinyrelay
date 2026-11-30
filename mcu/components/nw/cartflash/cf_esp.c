@@ -2637,6 +2637,38 @@ static void on_result(cf_esp_t *c, uint8_t res, const uint8_t *r, uint16_t n)
 }
 
 /* ---------------------------------------------------------------- the wire */
+static int airdrop_writer(const cf_esp_t *c)
+{
+    return c->armed && c->opt.job == CF_JOB_STREAM && c->opt.strm_src == CF_SRC_AIRDROP;
+}
+
+static uint8_t writer_hud(const cf_esp_t *c)
+{
+    if (!airdrop_writer(c)) return CF_HUD_HIDDEN;
+    if (c->last.cmd == CF_C_DONE)
+        return c->last.op == CF_D_OK ? CF_HUD_COMPLETE : CF_HUD_STOPPED;
+    if (c->ph != CF_PH_STREAM) return CF_HUD_CHECK;
+
+    switch (c->sp) {
+    case SP_BLOCKS:
+        /* Block zero is committed last. Count the finished game sectors only. */
+        return CF_HUD_WRITE + ((c->s_blk - 1u) * 100u) / c->s_nblk;
+    case SP_TAIL:
+        return CF_HUD_VERIFY - 1u;                 /* 99%, before verification */
+    case SP_RAMCLR:
+    case SP_BLK0:
+        return CF_HUD_FINISH;
+    case SP_HASH0:
+    case SP_HASHCART:
+    case SP_BLK0CHK:
+        return CF_HUD_VERIFY;
+    case SP_ERASE0:
+        return c->j.phase == CF_PH_WRITE ? CF_HUD_WRITE : CF_HUD_CHECK;
+    default:
+        return CF_HUD_CHECK;
+    }
+}
+
 static uint16_t encode(cf_esp_t *c, uint8_t *o, uint16_t cap)
 {
     const cf_cmd_t *m = &c->last;
@@ -2652,6 +2684,7 @@ static uint16_t encode(cf_esp_t *c, uint8_t *o, uint16_t cap)
     a[10] = (uint8_t)m->tmo; a[11] = (uint8_t)(m->tmo >> 8);
     a[12] = m->cfi_mode;
     a[13] = (uint8_t)m->cfi_addr; a[14] = (uint8_t)(m->cfi_addr >> 8);
+    a[15] = writer_hud(c);
     uint16_t n = CF_ANS_DATA;
     if (m->src && m->len && n + m->len <= cap) {
         uint8_t *d = o + n;
@@ -2690,6 +2723,9 @@ uint8_t cf_esp_op(void *user, uint8_t op, const uint8_t *body, uint16_t blen,
         uint32_t k = size - off;
         if (k > cap) k = cap;
         memcpy(out, img + off, k);
+        if (!c->probe_armed && airdrop_writer(c) && off <= CF_WRITER_HUD_OFFSET &&
+            CF_WRITER_HUD_OFFSET - off < k)
+            out[CF_WRITER_HUD_OFFSET - off] = CF_HUD_CHECK;
         *out_len = (uint16_t)k;
         *total = size;
         return NW_S_OK;
@@ -2756,7 +2792,7 @@ uint8_t cf_esp_op(void *user, uint8_t op, const uint8_t *body, uint16_t blen,
 void cf_esp_tick(cf_esp_t *c, uint32_t now_ms)
 {
     c->now = now_ms;
-    if (c->done_pending && now_ms - c->done_at > 300) {
+    if (c->done_pending && now_ms - c->done_at > (airdrop_writer(c) ? 2000u : 300u)) {
         c->done_pending = 0;
         c->armed = 0;
         c->session = 0;

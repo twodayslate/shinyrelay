@@ -277,7 +277,10 @@ OSD_Result_t AirDrop_Draw(void *arg)
         [AirDropPlayNow] = "PLAY  NOW",
         [AirDropCartridge] = "CARTRIDGE",
     };
+    const bool writing = state == AirDropWritingCartridge;
     const bool canStart = AirDropCanStart(state);
+    if (state == AirDropSaveFailed && NwAirDrop_Destination() == AirDropCartridge)
+        _Ctx.AirDropChoice = AirDropCartridge;
     const AirDropDestination choice = canStart ? (AirDropDestination)_Ctx.AirDropChoice : NwAirDrop_Destination();
     const bool local = canStart ? _Ctx.AirDropLocal : NwAirDrop_Local();
     const bool checkingRom = state == AirDropSaving && choice == AirDropCartridge;
@@ -303,8 +306,8 @@ OSD_Result_t AirDrop_Draw(void *arg)
     if (failedKiB) snprintf(progress, sizeof progress, "%u  KiB  RECEIVED", failedKiB);
     const bool showCode = local && state == AirDropListening;
     const char *R[kRows] = { local ? "LOCAL  WI-FI" : "AIRDROP", checkingRom ? "VERIFYING  ROM..." : message[state],
-        detail, failedKiB ? progress : showCode ? NwAirDrop_LocalCode() : choices[choice],
-        failedKiB ? choices[choice] : state == AirDropConfirmCartridge ? "REPLACES  THE  GAME" : canStart ? "LEFT/RIGHT:  MODE" : NULL,
+        detail, writing ? "DO  NOT  TURN  OFF" : failedKiB ? progress : showCode ? NwAirDrop_LocalCode() : choices[choice],
+        writing ? "KEEP  CARTRIDGE  IN" : failedKiB ? choices[choice] : state == AirDropConfirmCartridge ? "REPLACES  THE  GAME" : canStart ? "LEFT/RIGHT:  MODE" : NULL,
         state == AirDropFailed ? "A:  TRY  AGAIN" : canStart ? "A:  LISTEN" : state == AirDropPending ? "A:  ACCEPT" : state == AirDropConfirmCartridge ? "A:  OVERWRITE" : NULL,
         canStart ? "B:  CHANGE  DESTINATION" : state == AirDropCanceling || state == AirDropWritingCartridge ||
                                               (state == AirDropSaving && !checkingRom) ? NULL : "B:  CANCEL" };

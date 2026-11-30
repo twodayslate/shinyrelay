@@ -69,7 +69,7 @@ DEF vRes    EQU $CE01
 DEF vRlen   EQU $CE02   ; u16
 DEF vRptr   EQU $CE04   ; u16
 DEF vCmd    EQU $CE06
-DEF vArgs   EQU $CE08   ; 16: mbc, bank u16, addr u16, len u16, flags, cmdset, op, tmo u16, cfi_mode, cfi_addr u16, 0
+DEF vArgs   EQU $CE08   ; 16: mbc, bank u16, addr u16, len u16, flags, cmdset, op, tmo u16, cfi_mode, cfi_addr u16, hud
 DEF aMbc    EQU vArgs + 0
 DEF aBank   EQU vArgs + 1
 DEF aAddr   EQU vArgs + 3
@@ -80,6 +80,7 @@ DEF aOp     EQU vArgs + 9
 DEF aTmo    EQU vArgs + 10
 DEF aCfiMode EQU vArgs + 12
 DEF aCfiAddr EQU vArgs + 13
+DEF aHud    EQU vArgs + 15
 DEF vSmall  EQU $CE18   ; 8: small results
 DEF vCAA    EQU $CE20   ; command bytes as written (D0/D1 swapped if the board needs it)
 DEF vC55    EQU $CE21
@@ -92,18 +93,34 @@ DEF vCOP    EQU $CE27
 DEF vMm     EQU $CE28   ; u16 mismatches
 DEF vTry    EQU $CE2A
 DEF vHello  EQU $CE30   ; 82: ver, cgb, header 0x100-0x14F
+DEF vHud     EQU $CE82
+DEF vHudMiss EQU $CE83
 
 SECTION "Writer", ROM0[$0]
 LOAD "WriterWram", WRAM0[$C000]
     db "SGWX"
 Entry:
+    jr Start
+HudEnabled:
+    db 0                            ; patched by CF_LOAD for AirDrop (cf_proto.h)
+ASSERT HudEnabled == $C006, "CF_WRITER_HUD_OFFSET must match the writer image"
+Start:
     di
     ld sp, $D000
     call DoubleSpeed                ; v5 (wifispeed1): the CPU's loops (window copy, program, compare, CRC) at 2x
+    xor a
+    ld [vHud], a
+    ld [vHudMiss], a
+    ld a, [HudEnabled]
+    call HudUpdate
     call CrcInit
     call CmdHello
 .loop
     call Exchange
+    xor a
+    ld [vHudMiss], a
+    ld a, [aHud]
+    call HudUpdate
     xor a
     ld [vRes], a
     ld [vRlen], a
@@ -215,6 +232,18 @@ Exchange:
     jr nz, :-
     ret
 .again
+    ld a, [HudEnabled]
+    and a
+    jr z, .delay
+    ld hl, vHudMiss
+    inc [hl]
+    ld a, [hl]
+    cp 2
+    jr c, .delay
+    ld [hl], 2
+    ld a, HUD_LINK_LOST
+    call HudUpdate
+.delay
     ld de, 250
     call DelayMs
     jp .retry
@@ -1155,6 +1184,7 @@ CrcInit:
     inc c
     jr nz, .t
     ret
+INCLUDE "cf_writer_hud.inc"
 WriterEnd:
 ENDL
 

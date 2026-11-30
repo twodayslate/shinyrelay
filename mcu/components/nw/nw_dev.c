@@ -1374,12 +1374,12 @@ void NW_Initialize(void)
         .func = &CmdNw,
     };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
-#if CONFIG_NW_AIRDROP
-    NwAirDrop_Register();
-#endif
     CWL_SetStatusExtra(StatusExtra);
 #ifdef NW_CARTFLASH
     CfDev_Init();
+#endif
+#if CONFIG_NW_AIRDROP
+    NwAirDrop_Register();
 #endif
 }
 

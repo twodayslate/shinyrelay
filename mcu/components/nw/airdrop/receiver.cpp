@@ -46,6 +46,7 @@ int CfDev_FpgaVersion(unsigned *major, unsigned *minor);
 int CfDev_FpgaRecovery(void);
 int CfDev_AirDropBusy(int cartridge);
 int CfDev_AirDropCartSupported(void);
+int CfDev_AirDropCartPending(void);
 const char *CfDev_AirDropCartWrite(uint32_t size, uint32_t crc, const uint8_t sha[32],
                                   const char *title, void (*pct)(int));
 }
@@ -109,16 +110,23 @@ bool recordTransfer(bool receiving)
 void recoverTransfer()
 {
     nvs_handle_t handle;
-    if (nvs_open(TransferNamespace, NVS_READONLY, &handle) != ESP_OK) return;
-    uint8_t pending = 0;
-    const esp_err_t error = nvs_get_u8(handle, TransferKey, &pending);
-    nvs_close(handle);
-    if (error == ESP_OK && pending) {
+    uint8_t interrupted = 0;
+    if (nvs_open(TransferNamespace, NVS_READONLY, &handle) == ESP_OK) {
+        if (nvs_get_u8(handle, TransferKey, &interrupted) != ESP_OK) interrupted = 0;
+        nvs_close(handle);
+    }
+    if (CfDev_AirDropCartPending()) {
+        destination = AirDropCartridge;
+        saveError = "SEND SAME ROM TO RESUME";
+        saveResult = AirDropSaveResult::Failed;
+        state = AirDropSaveFailed;
+        puts("airdrop: cartridge write interrupted; waiting for the same ROM");
+    } else if (interrupted) {
         receiveError = "TRANSFER INTERRUPTED";
         state = AirDropFailed;
         puts("airdrop: previous transfer interrupted by restart");
-        recordTransfer(false);
     }
+    if (interrupted) recordTransfer(false);
 }
 
 bool activeState(AirDropState current)

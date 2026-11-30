@@ -86,9 +86,22 @@ static void cfi(cf_esp_t *cart, unsigned stride, uint8_t algorithm, unsigned sec
     on_id(cart, CF_R_OK, answer, sizeof answer);
 }
 
+static uint8_t encode_hud(cf_esp_t *cart)
+{
+    uint8_t packet[CF_ANS_DATA + CF_PROG_CHUNK];
+    assert(encode(cart, packet, sizeof packet) >= CF_ANS_DATA);
+    return packet[CF_ANS_HDR + 15];
+}
+
 static void run(cf_esp_t *cart)
 {
+    bool writing = false, verifying = false, finishing = false;
     for (unsigned i = 0; i < 20000 && cart->ph != CF_PH_DONE; i++) {
+        const uint8_t hud = encode_hud(cart);
+        assert(hud >= CF_HUD_CHECK && hud <= CF_HUD_FINISH);
+        writing |= hud >= CF_HUD_WRITE && hud < CF_HUD_VERIFY;
+        verifying |= hud == CF_HUD_VERIFY;
+        finishing |= hud == CF_HUD_FINISH;
         const uint32_t off = (uint32_t)cart->last.bank * BANK + cart->last.addr - 0x4000u;
         const uint16_t size = cart->last.len;
         const uint8_t *response = NULL;
@@ -130,6 +143,28 @@ static void run(cf_esp_t *cart)
         stream_result(cart, result, response, response_size);
     }
     assert(cart->ph == CF_PH_DONE);
+    if (cart->st.result == CF_D_OK) {
+        assert(writing && verifying && finishing);
+        assert(encode_hud(cart) == CF_HUD_COMPLETE);
+    } else {
+        assert(encode_hud(cart) == CF_HUD_STOPPED);
+    }
+}
+
+static void check_writer_load(cf_esp_t *cart)
+{
+    /* CF_LOAD may return the display marker in a later chunk. */
+    const uint8_t offset[] = { CF_WRITER_HUD_OFFSET, 0 };
+    uint8_t byte;
+    uint16_t loaded;
+    uint32_t total;
+    assert(cf_esp_op(cart, NW_OP_CF_LOAD, offset, sizeof offset, &byte, 1, &loaded, &total) == NW_S_OK);
+    assert(loaded == 1 && total == sizeof cf_writer_bin && byte == CF_HUD_CHECK);
+    cart->opt.strm_src = 2;
+    assert(cf_esp_op(cart, NW_OP_CF_LOAD, offset, sizeof offset, &byte, 1, &loaded, &total) == NW_S_OK);
+    assert(loaded == 1 && total == sizeof cf_writer_bin && byte == CF_HUD_HIDDEN);
+    assert(encode_hud(cart) == CF_HUD_HIDDEN);
+    cart->opt.strm_src = CF_SRC_AIRDROP;
 }
 
 int main(void)
@@ -153,6 +188,7 @@ int main(void)
     make_header(flash, 0);
     const uint8_t different_chip[4] = {0xBF, 0xC9};
     start(&cart, &job, different_chip, false);
+    check_writer_load(&cart);
     assert(cart.j.result == CF_D_WRONG_CHIP && !cart.n_erase);
     start(&cart, &job, devday_id, true);
     assert(cart.j.result == CF_D_LOCKED && !cart.n_erase);

@@ -4482,6 +4482,11 @@ int CfDev_AirDropCartSupported(void)
     return chip && chip->size == CF_RC_ROM_MAX && chip->geometry_from_cfi;
 }
 
+int CfDev_AirDropCartPending(void)
+{
+    return cf_esp_stream_pending(&_Cf, NULL, NULL, NULL) && _Cf.j.strm_src == CF_SRC_AIRDROP;
+}
+
 const char *CfDev_AirDropCartWrite(uint32_t size, uint32_t crc, const uint8_t sha[32],
                                   const char *title, void (*pct)(int))
 {
@@ -4498,8 +4503,7 @@ const char *CfDev_AirDropCartWrite(uint32_t size, uint32_t crc, const uint8_t sh
     for (int i = 0; i < 16; i++) snprintf(job.strm_id + 2 * i, 3, "%02x", sha[i]);
     snprintf(job.strm_title, sizeof job.strm_title, "%s", title);
     if (cf_esp_pending(&_Cf, NULL, NULL) &&
-        (!cf_esp_stream_pending(&_Cf, NULL, NULL, NULL) || _Cf.j.strm_src != CF_SRC_AIRDROP ||
-         _Cf.j.strm_size != size || memcmp(sha, _Cf.j.strm_sha, 32))) return "SEND THE SAME ROM TO RESUME";
+        (!CfDev_AirDropCartPending() || _Cf.j.strm_size != size || memcmp(sha, _Cf.j.strm_sha, 32))) return "SEND THE SAME ROM TO RESUME";
 
     // The writer requests ranges on the network task. PSRAM reads run here so
     // the network task stays free to service the FPGA's read responses.
@@ -4524,6 +4528,7 @@ const char *CfDev_AirDropCartWrite(uint32_t size, uint32_t crc, const uint8_t sh
     }
     atomic_store(&_AirCart, NULL);
     if (!armed) return "CARTRIDGE WRITE REFUSED";
+    if (_Cf.st.result != CF_D_OK && CfDev_AirDropCartPending()) return "SEND SAME ROM TO RESUME";
     switch (_Cf.st.result) {
     case CF_D_OK: return NULL;
     case CF_D_WRONG_CHIP: return "WRONG CARTRIDGE OR FLASH ID";
