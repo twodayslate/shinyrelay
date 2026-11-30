@@ -56,6 +56,9 @@ namespace {
 
 constexpr uint16_t AirDropPort = 8770;
 constexpr uint32_t MaxBody = CF_RC_ROM_MAX + 128 * 1024;
+// The last 32 KiB of scratch remain available for the DEFLATE history.
+constexpr uint32_t ArchiveCapacity = CF_RC_SCRATCH_SIZE - CF_INFL_STREAM_WINDOW;
+constexpr uint32_t ScratchRow = 1024;
 constexpr size_t IdentityCapacity = 320;
 constexpr int64_t Second = 1000000;
 constexpr size_t PendingConnections = 4;
@@ -78,7 +81,7 @@ bool radioNeedsCleanup; // Only accessed by the receive worker.
 bool activeState(AirDropState current)
 {
     return (current >= AirDropStarting && current <= AirDropSaving) || current == AirDropApproved ||
-           current == AirDropConfirmCartridge || current == AirDropWritingCartridge;
+           current == AirDropConfirmCartridge || current == AirDropWritingCartridge || current == AirDropUnpackingCartridge;
 }
 
 bool toCartridge() { return destination.load() == AirDropCartridge; }
@@ -209,6 +212,11 @@ struct Connection {
         deadline = now + UploadIdleTimeout;
     }
 
+    void noteUploadProgress()
+    {
+        if (uploadEnd) deadline = std::min(uploadEnd, esp_timer_get_time() + UploadIdleTimeout);
+    }
+
     int flushHandshake()
     {
         while (offset < pending) {
@@ -290,7 +298,7 @@ struct Connection {
             }
             pending = count;
             offset = 0;
-            if (uploadEnd) deadline = std::min(uploadEnd, esp_timer_get_time() + UploadIdleTimeout);
+            noteUploadProgress();
         }
         const size_t take = std::min(size, pending - offset);
         memcpy(dst, buffer + offset, take);
@@ -449,8 +457,67 @@ struct Body {
     }
 };
 
+struct CartridgeArchive {
+    uint8_t *row = nullptr;
+    uint32_t size = 0;
+    uint32_t checksum = 0;
+    uint32_t position = 0;
+    uint32_t readChecksum = 0;
+    bool ready = false;
+
+    bool reserve()
+    {
+        if (!row) row = static_cast<uint8_t *>(heap_caps_malloc(ScratchRow, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+        return row != nullptr;
+    }
+
+    void release()
+    {
+        if (row) heap_caps_free(row);
+        row = nullptr;
+    }
+
+    // Return 1 for a complete upload, 0 if the decoder must read the
+    // remaining bytes from the socket, and -1 for an interrupted upload.
+    int receive(Body &body)
+    {
+        while (size < ArchiveCapacity) {
+            uint32_t used = 0;
+            while (used < ScratchRow) {
+                const int count = body.read(row + used, ScratchRow - used);
+                if (count < 0) return -1;
+                if (!count) break;
+                used += count;
+                receivedBytes = body.consumed;
+            }
+            if (used) {
+                checksum = cf_crc32(checksum, row, used);
+                memset(row + used, 0, ScratchRow - used);
+                if (CfRc_ScratchWriteKib(size, row)) return -1;
+                size += used;
+            }
+            if (used < ScratchRow) return size ? 1 : -1;
+        }
+        return !body.chunked && !body.remaining ? 1 : 0;
+    }
+
+    int read(uint8_t *dst, size_t len)
+    {
+        if (position == size) return 0;
+        const uint32_t inRow = position % ScratchRow;
+        if (!inRow && CfRc_PsramRead(CF_RC_SCRATCH_BASE + position, row, std::min(ScratchRow, size - position)))
+            return -1;
+        const size_t count = std::min({len, size_t(ScratchRow - inRow), size_t(size - position)});
+        memcpy(dst, row + inRow, count);
+        readChecksum = cf_crc32(readChecksum, dst, count);
+        position += count;
+        return position == size && readChecksum != checksum ? -1 : int(count);
+    }
+};
+
 struct Transfer {
-    Body body;
+    Body *body;
+    CartridgeArchive *archive = nullptr;
     AirDropGame game;
     uint32_t written = 0;
     bool ramHeld = false;
@@ -459,12 +526,23 @@ struct Transfer {
 
     ~Transfer()
     {
-        if (ramHeld) CfRc_RamRelease();
+        if (!ramHeld) return;
+        if (toCartridge()) CfRc_AirDropRamDiscard();
+        else CfRc_RamRelease();
     }
+
+    bool active() const { return !stop && (!body || body->conn.active()); }
 
     static int read(void *context, uint8_t *dst, size_t size)
     {
-        return static_cast<Transfer *>(context)->body.read(dst, size);
+        auto &self = *static_cast<Transfer *>(context);
+        if (!self.active()) return -1;
+        if (self.archive && self.archive->position < self.archive->size) {
+            const int count = self.archive->read(dst, size);
+            if (count > 0 && self.body) self.body->conn.noteUploadProgress();
+            return count;
+        }
+        return self.body ? self.body->read(dst, size) : 0;
     }
 
     static bool begin(void *context, uint32_t size, const char *basename)
@@ -473,6 +551,7 @@ struct Transfer {
         auto &game = self.game;
         if (toCartridge()) cf_sha256_init(&self.hash);
         game.size = size;
+        receivedBytes = 0;
         expectedBytes = size;
         const char *extension = !strcasecmp(strrchr(basename, '.'), ".gbc") ? ".gbc" : ".gb";
         if (sdc_clean_file(basename, extension, game.file, sizeof game.file))
@@ -483,7 +562,7 @@ struct Transfer {
     static bool write(void *context, const uint8_t *data, size_t size)
     {
         auto &self = *static_cast<Transfer *>(context);
-        if (!self.body.conn.active()) return false;
+        if (!self.active()) return false;
         if (toCartridge()) cf_sha256_update(&self.hash, data, size);
         if (self.written < sizeof self.header) {
             const size_t take = std::min<size_t>(size, sizeof self.header - self.written);
@@ -513,13 +592,22 @@ struct Transfer {
     static int readHistory(void *context, uint32_t offset, uint8_t *data)
     {
         const auto &self = *static_cast<Transfer *>(context);
-        return self.body.conn.active() ? CfRc_ScratchRead(offset, data, CF_INFL_STREAM_SEGMENT) : -1;
+        if (!self.active()) return -1;
+        return toCartridge() ? CfRc_PsramRead(CF_RC_SCRATCH_BASE + ArchiveCapacity + offset, data, CF_INFL_STREAM_SEGMENT)
+                             : CfRc_ScratchRead(offset, data, CF_INFL_STREAM_SEGMENT);
     }
 
     static int writeHistory(void *context, uint32_t offset, const uint8_t *data)
     {
         auto &self = *static_cast<Transfer *>(context);
-        return self.body.conn.active() ? CfRc_ScratchWriteKib(offset, data) : -1;
+        if (!self.active()) return -1;
+        return CfRc_ScratchWriteKib(offset + (toCartridge() ? ArchiveCapacity : 0), data);
+    }
+
+    AirDropArchiveResult decode()
+    {
+        const AirDropArchiveIO io{this, read, begin, write, readHistory, writeHistory};
+        return AirDropReadArchive(io, CF_RC_ROM_MAX);
     }
 
     bool finish()
@@ -532,11 +620,12 @@ struct Transfer {
 struct Receiver {
     TlsServer server;
     AirDropGame &game;
+    CartridgeArchive &cartArchive;
     sockaddr_in6 permitted{};
     int64_t permissionUntil = 0;
     bool ramHeld = false;
 
-    explicit Receiver(AirDropGame &game) : game(game) {}
+    Receiver(AirDropGame &game, CartridgeArchive &cartArchive) : game(game), cartArchive(cartArchive) {}
 
     ~Receiver()
     {
@@ -621,10 +710,10 @@ struct Receiver {
                 conn.response("503 Service Unavailable");
                 return false;
             }
-            // Reserve the DMA write and readback buffers before the sender
-            // can queue a full TLS record with the upload.
-            ramHeld = true;
-            const int staging = CfRc_RamBeginWithReadback(!toCartridge());
+            // The cartridge path only needs one DMA row while receiving.
+            // It leaves the existing game core running for the menu.
+            ramHeld = !toCartridge();
+            const int staging = ramHeld ? CfRc_AirDropRamBegin(0) : cartArchive.reserve() ? 0 : -2;
             if (staging) {
                 printf("airdrop: could not prepare ROM staging (%d)\n", staging);
                 receiveError = staging == -2 ? "RECEIVER OUT OF MEMORY" : "GAME STORAGE BUSY";
@@ -642,7 +731,7 @@ struct Receiver {
             puts("airdrop: approved, waiting for upload");
             return !req.close;
         } else if (!strcmp(req.route, "/Upload")) {
-            if (!ramHeld || !fromApprovedPeer(peer)) {
+            if (!(ramHeld || cartArchive.row) || !fromApprovedPeer(peer)) {
                 conn.response("403 Forbidden");
                 return false;
             }
@@ -650,12 +739,38 @@ struct Receiver {
             conn.beginUpload();
             state = AirDropReceiving;
             puts("airdrop: receiving upload");
-            Transfer transfer{body, {}};
+            if (toCartridge()) {
+                expectedBytes = req.length;
+                const int received = cartArchive.receive(body);
+                if (received < 0) {
+                    if (stop) return false;
+                    receiveError = conn.active() ? "COULD NOT STAGE UPLOAD" : "ROM UPLOAD TIMED OUT";
+                    printf("airdrop: could not stage upload after %lu bytes (TLS %d)\n",
+                           static_cast<unsigned long>(body.consumed), conn.readError);
+                    if (conn.active()) conn.response("422 Unprocessable Content");
+                    return false;
+                }
+                if (received == 1) {
+                    if (conn.response("200 OK")) {
+                        cartArchive.ready = true;
+                        receivedBytes = 0;
+                        expectedBytes = 0;
+                        state = AirDropUnpackingCartridge;
+                        printf("airdrop: received %lu archive bytes; closing Wi-Fi before unpacking\n",
+                               static_cast<unsigned long>(cartArchive.size));
+                        mbedtls_ssl_close_notify(&conn.ssl);
+                    } else {
+                        receiveError = "SENDER CONNECTION LOST";
+                    }
+                    return false;
+                }
+            }
+            Transfer transfer{&body, toCartridge() ? &cartArchive : nullptr, {}};
             transfer.ramHeld = true;
             ramHeld = false;
-            const AirDropArchiveIO io{&transfer, Transfer::read, Transfer::begin, Transfer::write,
-                                      Transfer::readHistory, Transfer::writeHistory};
-            const auto result = AirDropReadArchive(io, CF_RC_ROM_MAX);
+            const int staging = toCartridge() ? CfRc_AirDropRamBegin(1) : 0;
+            const auto result = staging == -2 ? AirDropArchiveResult::NoMemory :
+                                staging ? AirDropArchiveResult::Invalid : transfer.decode();
             if (result == AirDropArchiveResult::Ok && transfer.finish() && conn.response("200 OK")) {
                 state = AirDropSaving;
                 mbedtls_ssl_close_notify(&conn.ssl);
@@ -669,7 +784,7 @@ struct Receiver {
                 if (noMemory) conn.response("503 Service Unavailable");
                 else conn.response("422 Unprocessable Content");
                 printf("airdrop: upload failed (%d), %lu archive bytes, %lu/%lu ROM bytes\n", int(result),
-                       static_cast<unsigned long>(transfer.body.consumed),
+                       static_cast<unsigned long>(body.consumed),
                        static_cast<unsigned long>(transfer.written), static_cast<unsigned long>(transfer.game.size));
                 if (noMemory) printf("airdrop: free heap %zu, largest block %zu during upload\n",
                                      heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
@@ -707,7 +822,7 @@ struct Receiver {
         int64_t handshakeStart = 0;
         int result = MBEDTLS_ERR_SSL_WANT_READ;
         bool awaitingUpload = false;
-        while (!stop && !game.size && !receiveError && esp_timer_get_time() < std::max(end, permissionUntil)) {
+        while (!stop && !game.size && !cartArchive.ready && !receiveError && esp_timer_get_time() < std::max(end, permissionUntil)) {
             fd_set readable, writable;
             FD_ZERO(&readable);
             FD_ZERO(&writable);
@@ -844,7 +959,7 @@ struct Receiver {
         listenForSenders(listener, end);
         close(listener);
         AirDropStopDiscovery();
-        return game.size != 0;
+        return game.size != 0 || cartArchive.ready;
     }
 };
 
@@ -874,14 +989,14 @@ AirDropSaveResult saveToCartridge(const AirDropGame &game)
     using Result = AirDropSaveResult;
     if (!game.fitsCartridge) {
         saveError = "ROM DOES NOT MATCH DEVDAY MBC5";
-        CfRc_RamRelease();
+        CfRc_AirDropRamDiscard();
         return Result::Failed;
     }
     // Check every byte after closing the wireless session and before asking
     // the owner to replace the game. Uploads only sample the PSRAM readback.
     if (!verifyStagedCartridge(game)) {
         saveError = "STAGED ROM CHECK FAILED";
-        CfRc_RamRelease();
+        CfRc_AirDropRamDiscard();
         return Result::Failed;
     }
     printf("airdrop: verified %lu staged ROM bytes; awaiting cartridge overwrite confirmation\n",
@@ -896,7 +1011,7 @@ AirDropSaveResult saveToCartridge(const AirDropGame &game)
         auto pending = AirDropConfirmCartridge;
         state.compare_exchange_strong(pending, AirDropSaving);
         saveError = "CARTRIDGE WRITE EXPIRED";
-        CfRc_RamRelease();
+        CfRc_AirDropRamDiscard();
         return Result::Failed;
     }
     const char *error = CfDev_AirDropCartWrite(game.size, game.crc, game.sha, game.title,
@@ -909,9 +1024,31 @@ AirDropSaveResult saveToCartridge(const AirDropGame &game)
     return Result::SavedCartridge;
 }
 
+bool unpackCartridgeArchive(CartridgeArchive &archive, AirDropGame &game)
+{
+    Transfer transfer{nullptr, &archive, {}};
+    transfer.ramHeld = true;
+    const int staging = CfRc_AirDropRamBegin(1);
+    if (staging) {
+        receiveError = staging == -2 ? "RECEIVER OUT OF MEMORY" : "GAME STORAGE BUSY";
+        return false;
+    }
+    const auto result = transfer.decode();
+    if (result != AirDropArchiveResult::Ok || !transfer.finish()) {
+        receiveError = result == AirDropArchiveResult::NoMemory ? "RECEIVER OUT OF MEMORY" : "COULD NOT UNPACK ROM";
+        printf("airdrop: archive decode failed (%d) at %lu/%lu archive bytes\n", int(result),
+               static_cast<unsigned long>(archive.position), static_cast<unsigned long>(archive.size));
+        return false;
+    }
+    game = transfer.game;
+    transfer.ramHeld = false;
+    return true;
+}
+
 void worker(void *)
 {
     AirDropGame game;
+    CartridgeArchive cartArchive;
     const auto target = destination.load();
     if (radioNeedsCleanup && awdl_end() == ESP_OK) {
         radioNeedsCleanup = false;
@@ -941,7 +1078,7 @@ void worker(void *)
             printf("airdrop: free heap %zu bytes after Wi-Fi start\n",
                    heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
             {
-                Receiver receiver(game);
+                Receiver receiver(game, cartArchive);
                 receiver.run();
             }
             printf("airdrop: receiver stack margin %u bytes\n", unsigned(uxTaskGetStackHighWaterMark(nullptr)));
@@ -950,17 +1087,24 @@ void worker(void *)
             printf("airdrop: radio start failed: %s\n", esp_err_to_name(error));
         }
         if (!radioNeedsCleanup) {
+            if (cartArchive.ready && !stop && unpackCartridgeArchive(cartArchive, game)) state = AirDropSaving;
             if (game.size) saveResult = target == AirDropCartridge ? saveToCartridge(game) : AirDropStore(game, target);
             NW_RecvHold(false);
             CWL_NetHold(false);
-        } else if (game.size) {
-            CfRc_RamRelease();
-            saveResult = AirDropSaveResult::Failed;
+        } else {
+            receiveError = "WI-FI DID NOT CLOSE";
+            if (game.size) {
+                if (target == AirDropCartridge) CfRc_AirDropRamDiscard();
+                else CfRc_RamRelease();
+                saveError = "WI-FI DID NOT CLOSE";
+                saveResult = AirDropSaveResult::Failed;
+            }
         }
     } else if (!stop) {
         if (CfRc_LibBusy()) receiveError = "GAME LIBRARY BUSY";
         puts("airdrop: busy or RAM cart unavailable");
     }
+    cartArchive.release();
     if (radioNeedsCleanup) puts("airdrop: radio teardown incomplete");
     if (game.size) {
         using Result = AirDropSaveResult;
@@ -984,7 +1128,10 @@ int command(int argc, char **argv)
         const auto current = state.load();
         printf("airdrop: state %d, largest heap block %zu\n", int(current),
                heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-        if (current == AirDropReceiving || (toCartridge() && (current == AirDropSaving || current == AirDropWritingCartridge)))
+        if (current == AirDropReceiving || current == AirDropUnpackingCartridge)
+            printf("airdrop: progress %d%% (%lu/%lu bytes)\n", NwAirDrop_Progress(),
+                   static_cast<unsigned long>(receivedBytes.load()), static_cast<unsigned long>(expectedBytes.load()));
+        if (toCartridge() && (current == AirDropSaving || current == AirDropWritingCartridge))
             printf("airdrop: progress %d%%\n", NwAirDrop_Progress());
         if (current == AirDropApproved || current == AirDropListening || current == AirDropPending || current == AirDropReceiving) {
             struct AwdlStatus link;

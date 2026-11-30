@@ -17,6 +17,7 @@ typedef enum {
     AirDropApproved,
     AirDropConfirmCartridge,
     AirDropWritingCartridge,
+    AirDropUnpackingCartridge,
 } AirDropState;
 
 typedef enum {

@@ -2764,7 +2764,7 @@ void CfRc_PlayInRam(uint32_t size, uint32_t crc, const char *title)
 /* ---- 1.1.0: a game streamed into PSRAM as it downloads (the HTTP task; never the nw task: these wait for the FPGA's
  * status). Begin stops a RAM cart that plays and holds the core; Put takes the image's bytes in order (any lengths:
  * whole KiB go out, each written then read back through the window); End writes the last part KiB. 0 = done. */
-int CfRc_RamBegin(void)
+static int ram_begin(int hold_core)
 {
     if (CfRc_Playing()) {
         CfRc_Stop();
@@ -2774,16 +2774,23 @@ int CfRc_RamBegin(void)
     if (!_Carry && !(_Carry = heap_caps_malloc(1024, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL))) return -2;
     _CarryAt = 0; _CarryBase = CF_RC_ROM_BASE; _CarryMax = CF_RC_ROM_MAX; _CarryDirty = 0; _CarryAll = 1;
     memset(_Carry, 0xFF, 1024);
-    if (CfRc_Reset() != 0 || CfRc_Cfg(0, 0, 0, 0, CF_RC_A_HOLD)) return -3;   /* the core waits while its game changes */
+    if (CfRc_Reset() != 0 || (hold_core && CfRc_Cfg(0, 0, 0, 0, CF_RC_A_HOLD))) return -3;
     return 0;
 }
+int CfRc_RamBegin(void) { return ram_begin(1); }
+
 #if CONFIG_NW_AIRDROP
-int CfRc_RamBeginWithReadback(int check_every_block)
+int CfRc_AirDropRamBegin(int cartridge)
 {
     if (!buf_ok()) return -2;
-    const int rc = CfRc_RamBegin();
-    if (!rc) _CarryAll = check_every_block;
+    const int rc = ram_begin(!cartridge);
+    if (!rc) _CarryAll = !cartridge;
     return rc;
+}
+
+void CfRc_AirDropRamDiscard(void)
+{
+    if (_Carry) { heap_caps_free(_Carry); _Carry = NULL; }
 }
 #endif
 static int carry_out(void)

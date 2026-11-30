@@ -41,10 +41,12 @@ Chromatic. The sender's completion
 indicates that the ROM arrived. The console shows the result of saving it.
 
 The receiver accepts one ROM from a DvZip-compressed or stored CPIO archive.
-It uses the FPGA's scratch RAM for decompression history and stages the game
-in a separate FPGA RAM region. The unpacked ROM can be at most 4 MiB for every
-destination. A larger ROM is rejected before any game file is saved. The
-receiver finishes saving after releasing the radio.
+For the cartridge destination, it receives the archive into FPGA scratch RAM
+in 1 KiB chunks. When the archive fits in the scratch area, the receiver closes
+the Wi-Fi link and shows **UNPACKING ROM...** while decoding it into a separate
+FPGA RAM region. Larger archives are decoded as they arrive. For every
+destination, the unpacked ROM can be at most 4 MiB and the receiver finishes
+saving after releasing the radio.
 Stop an existing RAM game before listening. This requires the full Shiny
 Relay FPGA design with version 18.30 or later. The wireless link is paused
 while the receiver owns the radio.

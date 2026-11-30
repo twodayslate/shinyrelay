@@ -266,6 +266,7 @@ OSD_Result_t AirDrop_Draw(void *arg)
         [AirDropApproved] = "WAITING  FOR  ROM",
         [AirDropConfirmCartridge] = "OVERWRITE  CARTRIDGE?",
         [AirDropWritingCartridge] = "WRITING  CARTRIDGE...",
+        [AirDropUnpackingCartridge] = "UNPACKING  ROM...",
     };
     static const char *const choices[AirDropDestinationCount] = {
         [AirDropAuto] = "AUTO",
@@ -281,7 +282,7 @@ OSD_Result_t AirDrop_Draw(void *arg)
     char progress[kTextLen];
     if (state == AirDropListening) detail = "FROM  THE  SHARE  SHEET";
     else if (state == AirDropApproved) detail = "APPROVED  ON  CHROMATIC";
-    else if (state == AirDropReceiving || state == AirDropWritingCartridge || checkingRom) {
+    else if (state == AirDropReceiving || state == AirDropWritingCartridge || state == AirDropUnpackingCartridge || checkingRom) {
         const int percent = NwAirDrop_Progress();
         if (percent >= 0) {
             snprintf(progress, sizeof progress, "%d%%", percent);
