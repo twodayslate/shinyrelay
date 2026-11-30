@@ -102,6 +102,17 @@ struct Fixture {
     {
         return AirDropReadArchive({this, read, begin, write, readHistory, writeHistory}, 256 * 1024);
     }
+
+    bool hasTrailer()
+    {
+        AirDropArchiveFraming framing;
+        for (size_t pos = 0; pos < body.size(); pos += 11)
+            framing.append(body.data() + pos, std::min<size_t>(11, body.size() - pos));
+        if (!framing.atRecordEnd()) return false;
+        offset = framing.lastRecordOffset();
+        assert(offset > 0 && offset < body.size());
+        return AirDropArchiveEndsInTrailer({this, read, begin, write, readHistory, writeHistory});
+    }
 };
 
 int main()
@@ -128,14 +139,29 @@ int main()
         assert(decoded.decode() == AirDropArchiveResult::Ok);
         assert(decoded.declared == rom.size() && decoded.rom == rom && decoded.basename == "GAME.GBC");
         assert((decoded.historyReads > 0) == compressed);
+        Fixture trailer{body};
+        assert(trailer.hasTrailer() && trailer.rom.empty());
 
         Bytes terminated = body;
         appendLength(terminated, 0);
         Fixture withTerminator{terminated};
         assert(withTerminator.decode() == AirDropArchiveResult::Ok);
+        Fixture terminatedTrailer{terminated};
+        assert(terminatedTrailer.hasTrailer());
         terminated.push_back(0);
         Fixture trailing{terminated};
         assert(trailing.decode() == AirDropArchiveResult::Invalid);
+        Fixture trailingAfterTerminator{terminated};
+        assert(!trailingAfterTerminator.hasTrailer());
+
+        const Bytes missingTrailer = encode(archive, compressed);
+        Fixture incomplete{missingTrailer};
+        assert(!incomplete.hasTrailer());
+        Bytes invalidTrailer = valid;
+        invalidTrailer[invalidTrailer.size() - 14] = 1;
+        const Bytes invalidTrailerBody = encode(invalidTrailer, compressed);
+        Fixture missingNameTerminator{invalidTrailerBody};
+        assert(!missingNameTerminator.hasTrailer());
 
         if (compressed) {
             Fixture historyUnavailable{body};
@@ -144,10 +170,14 @@ int main()
             body.back() ^= 1;
             Fixture corrupt{body};
             assert(corrupt.decode() == AirDropArchiveResult::Invalid);
+            Fixture corruptTrailer{body};
+            assert(!corruptTrailer.hasTrailer());
         }
         body.pop_back();
         Fixture truncated{body};
         assert(truncated.decode() == AirDropArchiveResult::Invalid);
+        Fixture truncatedTrailer{body};
+        assert(!truncatedTrailer.hasTrailer());
     }
 
     const Bytes repeated(128 * 1024, 0xD7);

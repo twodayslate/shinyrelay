@@ -111,9 +111,44 @@ struct Cpio {
     }
 };
 
+struct CpioTrailer {
+    static constexpr size_t HeaderSize = 76;
+    static constexpr size_t SuffixSize = HeaderSize + sizeof("TRAILER!!!") - 1;
+    uint8_t suffix[SuffixSize]{};
+    size_t written = 0;
+    size_t zeros = 0;
+
+    void feed(const uint8_t *data, size_t size)
+    {
+        while (size--) {
+            const uint8_t byte = *data++;
+            if (!byte) {
+                ++zeros;
+                continue;
+            }
+            for (size_t count = std::min(zeros, SuffixSize); count; --count)
+                suffix[written++ % SuffixSize] = 0;
+            zeros = 0;
+            suffix[written++ % SuffixSize] = byte;
+        }
+    }
+
+    bool complete() const
+    {
+        if (!zeros || written < SuffixSize) return false;
+        uint8_t tail[SuffixSize];
+        for (size_t i = 0; i < SuffixSize; ++i) tail[i] = suffix[(written + i) % SuffixSize];
+        return !memcmp(tail, "070707", 6) &&
+               std::all_of(tail + 6, tail + HeaderSize, [](uint8_t byte) { return byte >= '0' && byte <= '7'; }) &&
+               !memcmp(tail + 59, "00001300000000000", 17) &&
+               !memcmp(tail + HeaderSize, "TRAILER!!!", 10);
+    }
+};
+
 struct Decoder {
     const AirDropArchiveIO &io;
     Cpio cpio;
+    CpioTrailer *trailer;
     // Keep the DEFLATE state on the receiver task's stack. A full TLS record
     // can occupy the largest heap block while this state is in use.
     cf_infl_t inflate;
@@ -121,7 +156,8 @@ struct Decoder {
     uint32_t a = 1;
     uint32_t b = 0;
 
-    Decoder(const AirDropArchiveIO &io, uint32_t maxRom) : io(io), cpio{io, maxRom} {}
+    Decoder(const AirDropArchiveIO &io, uint32_t maxRom, CpioTrailer *trailer = nullptr)
+        : io(io), cpio{io, maxRom}, trailer(trailer) {}
 
     ~Decoder()
     {
@@ -153,6 +189,39 @@ struct Decoder {
         return true;
     }
 
+    bool output(const uint8_t *data, size_t size)
+    {
+        if (!trailer) return cpio.feed(data, size);
+        trailer->feed(data, size);
+        return true;
+    }
+
+    AirDropArchiveResult readRecord(uint32_t header)
+    {
+        using Result = AirDropArchiveResult;
+        uint8_t buffer[512];
+        const uint32_t size = header & ~StoredFlag;
+        if (!size || size > RecordSize + 1024) return Result::Invalid;
+        if (header & StoredFlag) {
+            if (size > RecordSize) return Result::Invalid;
+            for (uint32_t remaining = size; remaining;) {
+                const size_t take = std::min<size_t>(remaining, sizeof buffer);
+                if (!readExact(buffer, take) || !output(buffer, take)) return Result::Invalid;
+                remaining -= take;
+            }
+        } else {
+            if (size < 7 || !readExact(buffer, 2) ||
+                (buffer[0] & 15) != 8 || (buffer[0] >> 4) > 7 ||
+                ((buffer[0] << 8) | buffer[1]) % 31 || (buffer[1] & 0x20)) return Result::Invalid;
+            if (!reserveWindow()) return Result::NoMemory;
+            a = 1;
+            b = 0;
+            if (cf_inflate_stream(&inflate, readDeflate, emitDeflate, this, size - 6, history, RecordSize) ||
+                !readExact(buffer, 4) || be32(buffer) != ((b << 16) | a)) return Result::Invalid;
+        }
+        return Result::Ok;
+    }
+
     static int readDeflate(void *context, uint32_t, uint8_t *dst, uint32_t size)
     {
         return static_cast<Decoder *>(context)->readExact(dst, size) ? 0 : -1;
@@ -179,7 +248,7 @@ struct Decoder {
             self.b += self.a;
             if (self.b >= 65521) self.b -= 65521;
         }
-        return self.cpio.feed(data, size) ? 0 : -1;
+        return self.output(data, size) ? 0 : -1;
     }
 };
 
@@ -193,6 +262,7 @@ void AirDropArchiveFraming::append(const uint8_t *data, size_t size)
             remaining -= take;
             data += take;
             size -= take;
+            consumed += take;
             continue;
         }
         if (terminated) {
@@ -201,8 +271,10 @@ void AirDropArchiveFraming::append(const uint8_t *data, size_t size)
         }
         header = (header << 8) | *data++;
         --size;
+        ++consumed;
         if (++headerBytes != 4) continue;
         terminated = !header;
+        if (!terminated) lastRecord = consumed - 4;
         remaining = header & ~StoredFlag;
         valid = terminated || (remaining && remaining <= ((header & StoredFlag) ? RecordSize : RecordSize + 1024));
         header = 0;
@@ -214,7 +286,7 @@ AirDropArchiveResult AirDropReadArchive(const AirDropArchiveIO &io, uint32_t max
 {
     using Result = AirDropArchiveResult;
     Decoder decoder{io, maxRom};
-    uint8_t buffer[512];
+    uint8_t buffer[4];
     int count = io.read(io.context, buffer, 1);
     while (count == 1) {
         if (!decoder.readExact(buffer + 1, 3)) return Result::Invalid;
@@ -224,28 +296,21 @@ AirDropArchiveResult AirDropReadArchive(const AirDropArchiveIO &io, uint32_t max
             count = 0;
             break;
         }
-        const uint32_t size = header & ~StoredFlag;
-        if (!size || size > RecordSize + 1024) return Result::Invalid;
-        if (header & StoredFlag) {
-            if (size > RecordSize) return Result::Invalid;
-            for (uint32_t remaining = size; remaining;) {
-                const size_t take = std::min<size_t>(remaining, sizeof buffer);
-                if (!decoder.readExact(buffer, take) || !decoder.cpio.feed(buffer, take)) return Result::Invalid;
-                remaining -= take;
-            }
-        } else {
-            if (size < 7 || !decoder.readExact(buffer, 2) ||
-                (buffer[0] & 15) != 8 || (buffer[0] >> 4) > 7 ||
-                ((buffer[0] << 8) | buffer[1]) % 31 || (buffer[1] & 0x20)) return Result::Invalid;
-            if (!decoder.reserveWindow()) return Result::NoMemory;
-            decoder.a = 1;
-            decoder.b = 0;
-            if (cf_inflate_stream(&decoder.inflate, Decoder::readDeflate, Decoder::emitDeflate,
-                                  &decoder, size - 6, decoder.history, RecordSize) ||
-                !decoder.readExact(buffer, 4) || be32(buffer) != ((decoder.b << 16) | decoder.a))
-                return Result::Invalid;
-        }
+        const auto result = decoder.readRecord(header);
+        if (result != Result::Ok) return result;
         count = io.read(io.context, buffer, 1);
     }
     return count == 0 && decoder.cpio.stage == Cpio::Stage::Done ? Result::Ok : Result::Invalid;
+}
+
+bool AirDropArchiveEndsInTrailer(const AirDropArchiveIO &io)
+{
+    CpioTrailer trailer;
+    Decoder decoder{io, 0, &trailer};
+    uint8_t header[4];
+    if (!decoder.readExact(header, sizeof header) ||
+        decoder.readRecord(be32(header)) != AirDropArchiveResult::Ok || !trailer.complete()) return false;
+    const int count = io.read(io.context, header, 1);
+    return count == 0 || (count == 1 && decoder.readExact(header + 1, 3) &&
+                         be32(header) == 0 && io.read(io.context, header, 1) == 0);
 }

@@ -21,13 +21,19 @@ class AirDropArchiveFraming {
 public:
     void append(const uint8_t *data, size_t size);
     bool atRecordEnd() const { return valid && !headerBytes && !remaining; }
+    uint32_t lastRecordOffset() const { return lastRecord; }
 
 private:
     uint32_t header = 0;
     uint32_t remaining = 0;
+    uint32_t consumed = 0;
+    uint32_t lastRecord = 0;
     uint8_t headerBytes = 0;
     bool terminated = false;
     bool valid = true;
 };
 
 AirDropArchiveResult AirDropReadArchive(const AirDropArchiveIO &io, uint32_t maxRom);
+// Check the terminal CPIO entry in the last DVZIP record. The caller still
+// decodes the whole archive and checks the ROM before using any file contents.
+bool AirDropArchiveEndsInTrailer(const AirDropArchiveIO &io);
