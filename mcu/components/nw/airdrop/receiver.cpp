@@ -1490,8 +1490,10 @@ int NwAirDrop_Start(AirDropDestination target, int local)
     expectedBytes = 0;
     cartridgeProgress = 0;
     stop = false;
-    // The worker decodes ROMs while nested below the TLS and HTTP handlers.
-    if (xTaskCreate(worker, "airdrop", 12288, nullptr, 3, nullptr) != pdPASS) {
+    // Keep native AirDrop's TLS work off the core that services AWDL radio windows.
+    // The worker also decodes ROMs while nested below the HTTP handlers.
+    const BaseType_t core = local ? tskNO_AFFINITY : 0;
+    if (xTaskCreatePinnedToCore(worker, "airdrop", 12288, nullptr, 3, nullptr, core) != pdPASS) {
         receiveError = "RECEIVER OUT OF MEMORY";
         state = AirDropFailed;
         return 1;
