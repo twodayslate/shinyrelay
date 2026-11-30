@@ -904,7 +904,7 @@ struct Receiver {
     }
 
     // A successful Ask can leave this TLS connection open for Upload.
-    bool handle(Connection &conn, const sockaddr_in6 &peer, int64_t until)
+    bool handle(Connection &conn, const sockaddr_in6 &peer, int64_t until, int &listener)
     {
         conn.deadline = std::min(until, esp_timer_get_time() + RequestTimeout);
         if (fromApprovedPeer(peer) && !conn.reserveUploadBuffer()) {
@@ -999,6 +999,13 @@ struct Receiver {
                 conn.response("403 Forbidden");
                 return false;
             }
+            if (!local) {
+                // The approved socket owns this transfer. Finder can still open
+                // discovery sockets while the receive worker is busy. Close the
+                // listener and its backlog so those sockets cannot retain packets.
+                close(listener);
+                listener = -1;
+            }
             permissionUntil = 0;
             conn.beginUpload();
             state = AirDropReceiving;
@@ -1087,7 +1094,7 @@ struct Receiver {
         }
     };
 
-    void listenForSenders(int listener, int64_t end, bool local)
+    void listenForSenders(int &listener, int64_t end, bool local)
     {
         const int64_t handshakeTimeout = local ? HandshakeTimeout : AwdlHandshakeTimeout;
         std::array<Pending, PendingConnections> pending{};
@@ -1165,8 +1172,9 @@ struct Receiver {
                 if (result > 0) {
                     for (auto &entry : pending) entry.closeSocket();
                     result = 0;
-                    awaitingUpload = handle(*connection, peer, until);
+                    awaitingUpload = handle(*connection, peer, until, listener);
                     if (!awaitingUpload) connection.reset();
+                    if (listener < 0) break;
                 } else if (result != MBEDTLS_ERR_SSL_WANT_READ && result != MBEDTLS_ERR_SSL_WANT_WRITE) {
                     connection.reset();
                     awaitingUpload = false;
@@ -1284,7 +1292,7 @@ struct Receiver {
         state = AirDropListening;
         const int64_t end = esp_timer_get_time() + 120 * Second;
         listenForSenders(listener, end, local);
-        close(listener);
+        if (listener >= 0) close(listener);
         if (!local) AirDropStopDiscovery();
         return game.size != 0 || cartArchive.ready;
     }
