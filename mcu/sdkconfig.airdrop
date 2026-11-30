@@ -9,5 +9,9 @@ CONFIG_LV_MEM_CUSTOM=y
 # Leave room for mbedTLS while the AWDL driver holds its receive buffers.
 # Four static buffers still cover the configured Wi-Fi block-ack window.
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+# Bound bursts so the next incoming packet still fits beside a 16 KiB TLS record.
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
+CONFIG_LWIP_TCP_WND_DEFAULT=2880
+CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=1
 # Keep incoming TLS record support at 16 KiB. Outgoing records can be split.
 CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=1024

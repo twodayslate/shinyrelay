@@ -112,7 +112,6 @@ static int64_t   awdl_netif_flush_tx(const struct AwdlWinState &w, const struct 
 static esp_err_t awdl_netif_init(void);
 static void     awdl_cadence_task_fn(void *);
 static void     proc_task(void *);
-static bool     g_proc_started;
 static bool     g_radio_claimed;
 static uint8_t  g_previous_ap_mac[6];
 static wifi_mode_t g_previous_mode;
@@ -429,16 +428,14 @@ static volatile bool     g_no_master   = false;
 
 static struct AwdlDiag g_diag;
 static struct AwdlTick g_tick;
+static std::atomic<TaskHandle_t> g_proc_task{nullptr};
 static TaskHandle_t    g_cadence_task = nullptr;
 
 /* --- cooperative shutdown, for awdl_end() -----------------------------------------
  *
- * The two tasks exit BY THEMSELVES when this is set, and awdl_end() waits for both
- * acknowledgements. It does not vTaskDelete() them, and that is not fastidiousness:
- * proc_task takes g_mux and memcpys into the rings, so a task killed from outside can be
- * killed while holding a spinlock -- which no later begin() can ever release. The
- * cadence task is worse, because it is the thing that transmits: stopping it half way
- * through a frame is a partial write to the radio.
+ * The two tasks stop at frame boundaries and acknowledge before awdl_end() deletes
+ * them. This keeps the receive task from holding a spinlock and the cadence task
+ * from stopping in the middle of a radio transmission.
  *
  * The task acknowledgements are shared across cores. */
 static std::atomic_bool g_awdl_stop{false};
@@ -583,6 +580,7 @@ static void store_frame_words(volatile uint32_t *words, const uint8_t *bytes, si
 
 // ---- promiscuous RX callback (core 0, WiFi task) — KEEP MINIMAL -------------
 static void sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
+  if (g_awdl_stop) return;
   int64_t t0 = esp_timer_get_time();
   const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
   const uint8_t *pl = pkt->payload;
@@ -593,11 +591,16 @@ static void sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
   // 802.11 type field (bits 2-3): data type covers plain Data (0x08) AND QoS
   // Data (0x88) — real AWDL traffic is usually QoS Data, which an 0x08-only test
   // silently drops. Count ALL data-type frames on ch6 as a diagnostic.
-  bool is_data = ((fc & 0x0c) == 0x08);
-  bool is_awdl = false;
-  if (is_data) { g_diag.data_any++; is_awdl = (memcmp(&pl[16], AWDL_BSSID, 6) == 0); }
-  else if (fc == 0xd0) is_awdl = (memcmp(&pl[24], APPLE_VENDOR, 4) == 0);
-  if (!is_awdl) return;
+  const bool is_data = (fc & 0x0c) == 0x08;
+  const bool is_unicast = !(pl[4] & 1);
+  if (is_data) {
+    g_diag.data_any++;
+    if (memcmp(&pl[16], AWDL_BSSID, 6) != 0) return;
+    // Save receive slots for our unicast and link discovery multicast.
+    if (is_unicast && memcmp(&pl[4], g_awdl_mac, 6) != 0) return;
+  } else if (fc != 0xd0 || memcmp(&pl[24], APPLE_VENDOR, 4) != 0) {
+    return;
+  }
 
   // Drop rather than wait when the consumer is behind: this is the WiFi task, and
   // blocking here costs the transmit window. awdl_ring counts what was dropped.
@@ -607,6 +610,9 @@ static void sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
     g_ring_info[slot] = {pkt->rx_ctrl.timestamp, t0, static_cast<int8_t>(pkt->rx_ctrl.rssi), copied};
     store_frame_words(g_ring[slot], pl, copied);
     awdl_ring_commit(&g_ring_cur);
+    if (const TaskHandle_t task = g_proc_task.load()) xTaskNotifyGive(task);
+  } else if (is_data && is_unicast) {
+    g_diag.ring_unicast_drop++;
   }
   uint32_t dt = (uint32_t)(esp_timer_get_time() - t0);
   if (dt > g_diag.cb_max_us) g_diag.cb_max_us = dt;
@@ -900,6 +906,11 @@ static void handle_data(const uint8_t *pl, uint16_t len) {
   if (p < 0 || p + 48 > len) return;
   const uint8_t *ip = &pl[p];
   if ((ip[0] >> 4) != 6) return;
+  // The radio's frame length can include the 802.11 FCS. Use the IPv6 header
+  // to pass exactly the datagram, including when it fills the receive MTU.
+  const int iplen = 40 + (ip[4] << 8) + ip[5];
+  // RX can accept a 1500-byte datagram even though we transmit at a lower MTU.
+  if (iplen < 48 || iplen > 1500 || iplen > len - p) return;
   uint8_t nh = ip[6];
   const uint8_t *src = &ip[8];
   if (src[0] == 0xfe && src[1] == 0x80 && !g_diag.peer_ll_valid) {
@@ -915,7 +926,6 @@ static void handle_data(const uint8_t *pl, uint16_t len) {
   // than tidy. The RX tap needs it, and an mDNS query to ff02::fb satisfies none of
   // for_us, sol_node or all_nodes -- so computed inside that branch it would be invisible
   // to exactly the traffic the tap exists for.
-  const int iplen = (int)len - (int)(ip - pl);
   // R = received by the ESP frame task, before netif delivery and the AirDrop tap.
   trace_ip('R', pl + 10, ip, (size_t)iplen, 0);
   {
@@ -936,28 +946,20 @@ static void handle_data(const uint8_t *pl, uint16_t len) {
       if (src[0] == 0xfe && (src[1] & 0xc0) == 0x80) remember_link_peer(src, &pl[10]);
     }
     if (g_awdl_netif && (for_us || sol_node || all_nodes)) {
-      // 1500 on RECEIVE, while transmit is capped at AWDL_NETIF_MTU (1280). The
-      // asymmetry is deliberate, not an oversight to tidy up: we advertise no link MTU to
-      // the peer -- AWDL carries no router advertisement -- lwIP's ip6_input applies no
-      // MTU test of its own, and macOS is under no obligation to send us anything smaller
-      // than a frame will hold. What is refused here is what lwIP never sees.
-      if (iplen > 0 && iplen <= 1500) {
-        // esp_netif REFERENCES this buffer (PBUF_REF) and frees it later via
-        // awdl_netif_rx_free(eb) -- so give it its own heap buffer, never a reused
-        // static (which lwIP could hold past our next frame).
-        uint8_t *rxb = (uint8_t *)malloc(14 + iplen);
-        if (rxb) {
-          memcpy(rxb, &pl[4], 6);        // dst (us / multicast)
-          memcpy(rxb + 6, &pl[10], 6);   // src = peer
-          rxb[12] = 0x86; rxb[13] = 0xdd;
-          memcpy(rxb + 14, ip, iplen);
-          esp_err_t rxerr = esp_netif_receive(g_awdl_netif, rxb, 14 + iplen, rxb);
-          // I = netif submission result, not proof that TCP accepted the segment.
-          trace_ip('I', pl + 10, ip, (size_t)iplen, rxerr);
-          g_diag.netif_rx++;
-        } else {
-          trace_ip('I', pl + 10, ip, (size_t)iplen, ESP_ERR_NO_MEM);
-        }
+      // esp_netif keeps a reference and frees it via awdl_netif_rx_free().
+      uint8_t *rxb = (uint8_t *)malloc(14 + iplen);
+      if (rxb) {
+        memcpy(rxb, &pl[4], 6);        // dst (us / multicast)
+        memcpy(rxb + 6, &pl[10], 6);   // src = peer
+        rxb[12] = 0x86; rxb[13] = 0xdd;
+        memcpy(rxb + 14, ip, iplen);
+        esp_err_t rxerr = esp_netif_receive(g_awdl_netif, rxb, 14 + iplen, rxb);
+        // I = netif submission result, not proof that TCP accepted the segment.
+        trace_ip('I', pl + 10, ip, (size_t)iplen, rxerr);
+        g_diag.netif_rx++;
+      } else {
+        g_diag.netif_rx_alloc_fail++;
+        trace_ip('I', pl + 10, ip, (size_t)iplen, ESP_ERR_NO_MEM);
       }
     }
   }
@@ -971,7 +973,7 @@ static void handle_data(const uint8_t *pl, uint16_t len) {
   // lwIP, no blocking. awdl_diag_stage() and awdl_tx_ip6_now() are the only legal side
   // effects, and the second is ENFORCED rather than documented -- see g_in_tap.
   const auto tap = g_rx_tap.load(std::memory_order_acquire);
-  if (tap && iplen > 0) {
+  if (tap) {
     const bool was_in_tap = g_in_tap;
     g_in_tap = true;
     tap(g_rx_tap_ctx, &pl[10], ip, (size_t)iplen);
@@ -984,7 +986,7 @@ static void handle_data(const uint8_t *pl, uint16_t len) {
       g_diag.v6_ns++;
       // NS target address sits at ICMPv6 offset 8 (ip[40]=type .. ip[48..63]=target).
       // If it equals our fe80::EUI64, the phone is resolving US -> peering succeeded.
-      if (t == 135 && (p + 64) <= len && memcmp(&ip[48], g_ll, 16) == 0) {
+      if (t == 135 && iplen >= 64 && memcmp(&ip[48], g_ll, 16) == 0) {
         g_diag.ns_to_us++;
         // ns2us= in the diagnostics line is the phase ladder's rung 4: a peer that is
         // resolving our address has accepted us as connectable and is about to dial.
@@ -995,6 +997,7 @@ static void handle_data(const uint8_t *pl, uint16_t len) {
     uint16_t sport = (ip[40] << 8) | ip[41], dport = (ip[42] << 8) | ip[43];
     if (dport == 5353 || sport == 5353) {
       g_diag.v6_mdns++;
+      if (contains_airdrop(&ip[48], iplen - 48)) g_diag.v6_adrp++;
       // The mDNS POLICY -- which questions are ours, when a reply is owed, and what to
       // capture -- lives in src/airdrop and reaches this frame through the RX tap above.
       // What stays here is the one thing that is genuinely link-layer: the count.
@@ -1060,7 +1063,6 @@ static void process_frame(const RawFrameInfo *f, const uint8_t *pl) {
 
   if ((fc & 0x0c) == 0x08) {              // data frame (plain or QoS)
     g_diag.data++;
-    if (contains_airdrop(pl, len)) g_diag.v6_adrp++;
     { handle_data(pl, len); }
   } else {                                // action frame
     g_diag.act++;
@@ -1173,22 +1175,23 @@ done_frame:
 }
 
 static void proc_task(void *) {
-  for (;;) {
-    /* Checked at the TOP of the loop, outside the drain, so the task never leaves with a
-       ring slot half-processed or g_mux held. */
-    if (g_awdl_stop) { g_proc_stopped = true; vTaskDelete(nullptr); }
-    bool did = false;
-    for (int slot; (slot = awdl_ring_peek(&g_ring_cur)) >= 0; ) {
-      const RawFrameInfo frame = g_ring_info[slot];
-      const volatile uint32_t *words = g_ring[slot];
-      const size_t count = (frame.len + sizeof(uint32_t) - 1) / sizeof(uint32_t);
-      for (size_t i = 0; i < count; ++i) (*g_rx_frame)[i] = words[i];
-      awdl_ring_release(&g_ring_cur);
-      process_frame(&frame, reinterpret_cast<const uint8_t *>(*g_rx_frame));
-      did = true;
+  while (!g_awdl_stop) {
+    const int slot = awdl_ring_peek(&g_ring_cur);
+    if (slot < 0) {
+      // A notification sent before this wait is still pending.
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      continue;
     }
-    if (!did) vTaskDelay(1);   // ~1 tick idle; bursts drain immediately
+    const RawFrameInfo frame = g_ring_info[slot];
+    const volatile uint32_t *words = g_ring[slot];
+    const size_t count = (frame.len + sizeof(uint32_t) - 1) / sizeof(uint32_t);
+    for (size_t i = 0; i < count; ++i) (*g_rx_frame)[i] = words[i];
+    awdl_ring_release(&g_ring_cur);
+    process_frame(&frame, reinterpret_cast<const uint8_t *>(*g_rx_frame));
   }
+  // Keep the handle live until the Wi-Fi callback has been disabled.
+  g_proc_stopped = true;
+  vTaskSuspend(nullptr);
 }
 
 // ============================================================================
@@ -2321,6 +2324,8 @@ esp_err_t awdl_begin(void) {
     return ESP_ERR_NO_MEM;
   }
   awdl_ring_init(&g_ring_cur, RING_SLOTS);
+  g_diag.netif_rx_alloc_fail = 0;
+  g_diag.ring_unicast_drop = 0;
   awdl_winstate_init(&g_win);
   g_sel_pub.idx = -1;
   awdl_ring_init(&g_dump_proc.cur, DUMP_SLOTS);
@@ -2355,12 +2360,15 @@ esp_err_t awdl_begin(void) {
   awdl_ll_of_mac(g_awdl_mac, g_ll);
 
   /* Frame path on core 1 at priority 3; the WiFi RX callback stays undisturbed on core 0. */
-  if (xTaskCreatePinnedToCore(proc_task, "awdl_proc", AwdlTaskStack, nullptr, 3, nullptr, 1) != pdPASS) {
+  TaskHandle_t proc;
+  if (xTaskCreatePinnedToCore(proc_task, "awdl_proc", AwdlTaskStack, nullptr, 3, &proc, 1) != pdPASS) {
     puts("airdrop: cannot allocate AWDL receive task");
     awdl_end();
     return ESP_ERR_NO_MEM;
   }
-  g_proc_started = true;
+  g_proc_task.store(proc);
+  // Process any frames queued while the task handle was still being published.
+  xTaskNotifyGive(proc);
 
 #if AWDL_CADENCE_TASK
   /* BEFORE awdl_netif_init(), see the note above. Priority 2 from a priority-1 caller
@@ -2407,21 +2415,20 @@ esp_err_t awdl_begin(void) {
 esp_err_t awdl_end(void) {
   if (!g_ring) return ESP_ERR_INVALID_STATE;
 
-  /* 1. Ask the tasks to leave, and wait for both. The cadence task sleeps on a
-   *    notification, so poke it rather than waiting out its timer. */
+  /* 1. Wake the tasks and wait for both to acknowledge the stop. */
+  const TaskHandle_t proc = g_proc_task.load();
   if (!g_awdl_stop.exchange(true)) {
+    if (proc) xTaskNotifyGive(proc);
     if (g_cadence_task && !g_cad_stopped) xTaskNotifyGive(g_cadence_task);
   }
-  if (!g_proc_started) g_proc_stopped = true;
+  if (!proc) g_proc_stopped = true;
   if (!g_cadence_task) g_cad_stopped = true;
 #if AWDL_CADENCE_TASK
   const bool want_cad = true;
 #else
   const bool want_cad = false;
 #endif
-  /* One availability window is 1,048,576 us and proc_task's own idle sleep is one tick,
-     so a second is two orders of magnitude of slack. If they have not answered by then
-     something is wrong that freeing memory would only make worse. */
+  /* Leave up to one second for an in-progress frame or cadence pass to finish. */
   for (int i = 0; i < 1000; i++) {
     if (g_proc_stopped && (!want_cad || g_cad_stopped)) break;
     vTaskDelay(1);
@@ -2429,15 +2436,13 @@ esp_err_t awdl_end(void) {
   if (!g_proc_stopped || (want_cad && !g_cad_stopped)) {
     return ESP_ERR_INVALID_STATE;
   }
-  g_proc_started = false;
   awdl_rx_tap_set(nullptr, nullptr);
   awdl_presence_tap_set(nullptr);
   awdl_advertise_airdrop(false);
   g_next_mif_cb.store(nullptr);
 
-  /* 2. The radio. Promiscuous off FIRST: sniffer_cb writes into the frame ring from the
-   *    Wi-Fi task, and proc_task is already gone, so every frame after this point is work
-   *    nobody will ever collect. */
+  /* 2. Stop the radio before deleting the receive task or freeing its queue.
+   *    The Wi-Fi callback may still be finishing a frame queued before the stop. */
   if (g_radio_claimed) {
     ignore_state(esp_wifi_set_promiscuous(false));
     ignore_state(esp_wifi_set_promiscuous_rx_cb(nullptr));
@@ -2445,6 +2450,10 @@ esp_err_t awdl_end(void) {
     ignore_state(esp_wifi_set_mac(WIFI_IF_AP, g_previous_ap_mac));
     ignore_state(esp_wifi_set_mode(g_previous_mode));
     g_radio_claimed = false;
+  }
+  if (proc) {
+    g_proc_task.store(nullptr);
+    vTaskDelete(proc);
   }
   if (g_awdl_netif) {
     esp_netif_action_disconnected(g_awdl_netif, nullptr, 0, nullptr);

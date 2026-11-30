@@ -1422,7 +1422,8 @@ int command(int argc, char **argv)
 {
     if (argc == 1 || (argc == 2 && !strcmp(argv[1], "status"))) {
         const auto current = state.load();
-        printf("airdrop: state %d, largest heap block %zu\n", int(current),
+        printf("airdrop: state %d, free heap %zu, largest heap block %zu\n", int(current),
+               heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         if (current == AirDropReceiving || current == AirDropUnpackingCartridge)
             printf("airdrop: progress %d%% (%lu/%lu bytes)\n", NwAirDrop_Progress(),
@@ -1446,11 +1447,14 @@ int command(int argc, char **argv)
                    static_cast<unsigned long>(awdl_tx_now_errors()), AirDropAnnouncements());
             struct AwdlDiag packets;
             awdl_diag_read(&packets, false);
-            printf("airdrop: AWDL unicast RX %lu, neighbor requests %lu, netif RX %lu, "
-                   "netif TX %lu, unicast TX errors %lu, TX queue drops %lu\n",
+            printf("airdrop: AWDL unicast RX %lu, neighbor requests %lu, netif RX %lu (%lu alloc failures), "
+                   "RX queue drops %lu (%lu unicast), netif TX %lu, unicast TX errors %lu, TX queue drops %lu\n",
                    static_cast<unsigned long>(packets.to_us),
                    static_cast<unsigned long>(packets.ns_to_us),
                    static_cast<unsigned long>(packets.netif_rx),
+                   static_cast<unsigned long>(packets.netif_rx_alloc_fail),
+                   static_cast<unsigned long>(packets.ring_drop),
+                   static_cast<unsigned long>(packets.ring_unicast_drop),
                    static_cast<unsigned long>(packets.netif_tx_sent),
                    static_cast<unsigned long>(packets.netif_tx_err_ucast),
                    static_cast<unsigned long>(packets.netif_txq_drop));

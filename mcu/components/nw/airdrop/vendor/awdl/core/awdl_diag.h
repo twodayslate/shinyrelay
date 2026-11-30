@@ -138,6 +138,7 @@ struct AwdlDiag {
   volatile uint32_t ns_to_us;         /* NS whose TARGET is our link-local: a peer is
                                          resolving US, so it means to connect */
   volatile uint32_t netif_rx;         /* frames pushed up into lwIP */
+  volatile uint32_t netif_rx_alloc_fail; /* frames dropped for lack of packet memory */
   /* Follows AWDL_DIAG_PAYLOAD_MAX, not AWDL_DIAG_DETAIL: this counts CAPTURES, and with
      payload capture off there is nothing to capture -- the count of the frames themselves
      is v6_svc, above, which is always kept. */
@@ -151,6 +152,7 @@ struct AwdlDiag {
 
   /* --- folded in from the objects that own them, in awdl_diag_read() ---------------- */
   volatile uint32_t ring_drop;        /* frames the RX ring had nowhere to put */
+  volatile uint32_t ring_unicast_drop; /* unicast data to this device within ring_drop */
   volatile uint32_t dump_drop;        /* staged captures dropped, ring full */
   volatile uint32_t pll_relock, pll_out;   /* hard re-seeds; rejected innovations */
 
