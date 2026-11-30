@@ -16,4 +16,6 @@ struct AirDropArchiveIO {
 
 enum class AirDropArchiveResult { Ok, Invalid, NoMemory };
 
+// Check the DVZIP framing before attempting to decompress an idle upload.
+bool AirDropArchiveHasCompleteRecords(uint32_t size, bool (*readHeader)(uint32_t offset, uint8_t *header));
 AirDropArchiveResult AirDropReadArchive(const AirDropArchiveIO &io, uint32_t maxRom);

@@ -640,6 +640,15 @@ struct CartridgeArchive {
             if (CfRc_ScratchWriteKib(size, row)) return -1;
         }
         CartridgeArchive candidate{row, size + used, candidateChecksum};
+        // Finder can pause between HTTP chunks in the middle of a DVZIP record.
+        // Skip decompression in that case so the socket can keep draining.
+        if (!AirDropArchiveHasCompleteRecords(candidate.size, [](uint32_t offset, uint8_t *header) {
+                uint8_t data[6];
+                const uint32_t padding = offset & 1u;
+                if (stop || CfRc_PsramRead(CF_RC_SCRATCH_BASE + offset - padding, data, 4u + 2u * padding)) return false;
+                memcpy(header, data + padding, 4);
+                return true;
+            })) return 0;
         const AirDropArchiveIO probe{
             &candidate,
             [](void *context, uint8_t *data, size_t len) {
