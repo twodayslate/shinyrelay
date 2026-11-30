@@ -262,7 +262,7 @@ OSD_Result_t AirDrop_Draw(void *arg)
         [AirDropReceiving] = "RECEIVING...",
         [AirDropSaving] = "FINISHING  TRANSFER...",
         [AirDropComplete] = "TRANSFER  COMPLETE",
-        [AirDropFailed] = "NO  ROM  RECEIVED",
+        [AirDropFailed] = "TRANSFER  FAILED",
         [AirDropSaveFailed] = "COULD  NOT  SAVE",
         [AirDropApproved] = "WAITING  FOR  ROM",
         [AirDropConfirmCartridge] = "OVERWRITE  CARTRIDGE?",
@@ -280,6 +280,7 @@ OSD_Result_t AirDrop_Draw(void *arg)
     const AirDropDestination choice = canStart ? (AirDropDestination)_Ctx.AirDropChoice : NwAirDrop_Destination();
     const bool local = canStart ? _Ctx.AirDropLocal : NwAirDrop_Local();
     const bool checkingRom = state == AirDropSaving && choice == AirDropCartridge;
+    const unsigned failedKiB = state == AirDropFailed ? NwAirDrop_ReceivedBytes() / 1024 : 0;
     const char *detail = NULL;
     char progress[kTextLen];
     if (state == AirDropListening) detail = local ? NwAirDrop_LocalAddress() : "FROM  THE  SHARE  SHEET";
@@ -298,11 +299,12 @@ OSD_Result_t AirDrop_Draw(void *arg)
     else if (state == AirDropComplete || state == AirDropFailed || state == AirDropSaveFailed)
         detail = NwAirDrop_ResultText();
     else if (state == AirDropIdle && choice == AirDropAuto) detail = "CHROMATIC, THEN SD";
+    if (failedKiB) snprintf(progress, sizeof progress, "%u  KiB  RECEIVED", failedKiB);
     const bool showCode = local && state == AirDropListening;
     const char *R[kRows] = { local ? "LOCAL  WI-FI" : "AIRDROP", checkingRom ? "VERIFYING  ROM..." : message[state],
-        detail, showCode ? NwAirDrop_LocalCode() : choices[choice],
-        state == AirDropConfirmCartridge ? "REPLACES  THE  GAME" : canStart ? "LEFT/RIGHT:  MODE" : NULL,
-        canStart ? "A:  LISTEN" : state == AirDropPending ? "A:  ACCEPT" : state == AirDropConfirmCartridge ? "A:  OVERWRITE" : NULL,
+        detail, failedKiB ? progress : showCode ? NwAirDrop_LocalCode() : choices[choice],
+        failedKiB ? choices[choice] : state == AirDropConfirmCartridge ? "REPLACES  THE  GAME" : canStart ? "LEFT/RIGHT:  MODE" : NULL,
+        state == AirDropFailed ? "A:  TRY  AGAIN" : canStart ? "A:  LISTEN" : state == AirDropPending ? "A:  ACCEPT" : state == AirDropConfirmCartridge ? "A:  OVERWRITE" : NULL,
         canStart ? "B:  CHANGE  DESTINATION" : state == AirDropSaving || state == AirDropWritingCartridge ? NULL : "B:  CANCEL" };
     const bool W[kRows] = { true, false, false, false, false, true, true };
     Rows(arg, R, W);

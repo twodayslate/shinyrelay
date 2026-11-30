@@ -24,6 +24,7 @@
 #include "mbedtls/ssl.h"
 #include "mbedtls/ssl_cache.h"
 #include "mbedtls/x509_crt.h"
+#include "nvs.h"
 #if CONFIG_MBEDTLS_DYNAMIC_BUFFER
 #include "mbedtls/esp_mbedtls_dynamic.h"
 #endif
@@ -85,6 +86,38 @@ char localAddress[INET_ADDRSTRLEN];
 char localCode[21];
 std::atomic_bool stop;
 bool radioNeedsCleanup; // Only accessed by the receive worker.
+
+constexpr char TransferNamespace[] = "airdrop";
+constexpr char TransferKey[] = "receiving";
+
+bool recordTransfer(bool receiving)
+{
+    nvs_handle_t handle;
+    esp_err_t error = nvs_open(TransferNamespace, NVS_READWRITE, &handle);
+    if (error == ESP_OK) {
+        error = receiving ? nvs_set_u8(handle, TransferKey, 1) : nvs_erase_key(handle, TransferKey);
+        if (error == ESP_OK) error = nvs_commit(handle);
+        if (!receiving && error == ESP_ERR_NVS_NOT_FOUND) error = ESP_OK;
+        nvs_close(handle);
+    }
+    if (error != ESP_OK) printf("airdrop: cannot record transfer state (%s)\n", esp_err_to_name(error));
+    return error == ESP_OK;
+}
+
+void recoverTransfer()
+{
+    nvs_handle_t handle;
+    if (nvs_open(TransferNamespace, NVS_READONLY, &handle) != ESP_OK) return;
+    uint8_t pending = 0;
+    const esp_err_t error = nvs_get_u8(handle, TransferKey, &pending);
+    nvs_close(handle);
+    if (error == ESP_OK && pending) {
+        receiveError = "TRANSFER INTERRUPTED";
+        state = AirDropFailed;
+        puts("airdrop: previous transfer interrupted by restart");
+        recordTransfer(false);
+    }
+}
 
 bool activeState(AirDropState current)
 {
@@ -319,7 +352,7 @@ struct Connection {
             pending = count;
             offset = 0;
         } else if (count != MBEDTLS_ERR_SSL_WANT_READ && count != MBEDTLS_ERR_SSL_WANT_WRITE) {
-            readError = count;
+            readError = count ? count : MBEDTLS_ERR_NET_CONN_RESET;
             if (count != 0 && count != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
                 printf("airdrop: TLS read failed (%d), largest heap block %zu\n", count,
                        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
@@ -389,23 +422,28 @@ struct Connection {
         return write(message, length + size);
     }
 
-    void finishUpload()
+    bool finishUpload(const char *status, const void *body = nullptr, size_t size = 0)
     {
-        // The TCP send only queues the reply. Let the peer close its side
-        // before turning off the radio, so a missed Wi-Fi window can retry.
+        // Reply even if the upload's receive deadline expired. Keep the radio
+        // up while the sender drains the reply and closes its side of TCP.
         uploadEnd = 0;
         deadline = esp_timer_get_time() + UploadCloseTimeout;
+        if (!response(status, body, size)) {
+            printf("airdrop: could not send upload response %s\n", status);
+            return false;
+        }
         while (active()) {
             const int result = mbedtls_ssl_close_notify(&ssl);
             if (!result) {
                 shutdown(fd, SHUT_WR);
-                uint8_t unused;
-                (void)read(&unused, 1);
-                return;
+                uint8_t discard[128];
+                while (active() && read(discard, sizeof discard) > 0) {}
+                break;
             }
-            if (result != MBEDTLS_ERR_SSL_WANT_WRITE && result != MBEDTLS_ERR_SSL_WANT_READ) return;
-            if (!waitForIo(result)) return;
+            if (result != MBEDTLS_ERR_SSL_WANT_WRITE && result != MBEDTLS_ERR_SSL_WANT_READ) break;
+            if (!waitForIo(result)) break;
         }
+        return true;
     }
 };
 
@@ -728,6 +766,7 @@ struct Receiver {
     int64_t permissionUntil = 0;
     bool ramHeld = false;
     bool verified = false;
+    bool recorded = false;
 
     Receiver(AirDropGame &game, CartridgeArchive &cartArchive) : game(game), cartArchive(cartArchive) {}
 
@@ -762,7 +801,7 @@ struct Receiver {
         ramHeld = false;
         if (toCartridge() && CfRc_AirDropRamBegin(1)) {
             receiveError = "COULD NOT START STAGING";
-            return body.conn.response("503 Service Unavailable");
+            return body.conn.finishUpload("503 Service Unavailable");
         }
         Transfer::begin(&transfer, req.length, req.file);
         uint8_t block[1024];
@@ -773,7 +812,7 @@ struct Receiver {
         if (count || !transfer.finish()) {
             if (stop) return false;
             receiveError = "COULD NOT STAGE ROM";
-            return body.conn.response("422 Unprocessable Content");
+            return body.conn.finishUpload("422 Unprocessable Content");
         }
 
         state = AirDropSaving;
@@ -781,25 +820,23 @@ struct Receiver {
         if (toCartridge()) {
             if (!transfer.game.fitsCartridge) {
                 receiveError = "ROM DOES NOT MATCH DEVDAY MBC5";
-                return body.conn.response("422 Unprocessable Content");
+                return body.conn.finishUpload("422 Unprocessable Content");
             }
             if (!verifyStagedCartridge(transfer.game)) {
                 receiveError = "STAGED ROM CHECK FAILED";
-                return body.conn.response("422 Unprocessable Content");
+                return body.conn.finishUpload("422 Unprocessable Content");
             }
             verified = true;
             hexBytes(sha, transfer.game.sha, sizeof transfer.game.sha);
             printf("airdrop: verified %lu staged ROM bytes, SHA-256 %s\n",
                    static_cast<unsigned long>(transfer.game.size), sha);
         }
-        body.conn.deadline = esp_timer_get_time() + HandshakeTimeout;
-        if (!body.conn.response("200 OK", toCartridge() ? sha : nullptr, toCartridge() ? 64 : 0)) {
+        if (!body.conn.finishUpload("200 OK", toCartridge() ? sha : nullptr, toCartridge() ? 64 : 0)) {
             receiveError = "SENDER CONNECTION LOST";
             return false;
         }
         game = transfer.game;
         transfer.ramHeld = false;
-        body.conn.finishUpload();
         return true;
     }
 
@@ -883,6 +920,7 @@ struct Receiver {
                 conn.response("503 Service Unavailable");
                 return false;
             }
+            if (!local && !recorded) recorded = recordTransfer(true);
             if (!identity(conn, false, !req.close)) {
                 receiveError = "SENDER CONNECTION LOST";
                 puts("airdrop: could not send approval response");
@@ -911,21 +949,23 @@ struct Receiver {
                 const int received = cartArchive.receive(body);
                 if (received < 0) {
                     if (stop) return false;
-                    receiveError = conn.active() ? "COULD NOT STAGE UPLOAD" : "ROM UPLOAD TIMED OUT";
+                    const bool timedOut = !conn.active();
+                    const bool noMemory = conn.readError == MBEDTLS_ERR_SSL_ALLOC_FAILED;
+                    receiveError = timedOut ? "ROM UPLOAD TIMED OUT" : noMemory ? "RECEIVER OUT OF MEMORY" :
+                                   conn.readError ? "SENDER CONNECTION LOST" : "COULD NOT STAGE UPLOAD";
                     printf("airdrop: could not stage upload after %lu bytes (TLS %d)\n",
                            static_cast<unsigned long>(body.consumed), conn.readError);
-                    if (conn.active()) conn.response("422 Unprocessable Content");
+                    conn.finishUpload(timedOut ? "408 Request Timeout" : noMemory ? "503 Service Unavailable" :
+                                      "422 Unprocessable Content");
                     return false;
                 }
                 if (received == 1) {
-                    if (conn.response("200 OK")) {
+                    printf("airdrop: received %lu archive bytes\n", static_cast<unsigned long>(cartArchive.size));
+                    if (conn.finishUpload("200 OK")) {
                         cartArchive.ready = true;
                         receivedBytes = 0;
                         expectedBytes = 0;
                         state = AirDropUnpackingCartridge;
-                        printf("airdrop: received %lu archive bytes; closing Wi-Fi before unpacking\n",
-                               static_cast<unsigned long>(cartArchive.size));
-                        conn.finishUpload();
                     } else {
                         receiveError = "SENDER CONNECTION LOST";
                     }
@@ -938,18 +978,19 @@ struct Receiver {
             const int staging = toCartridge() ? CfRc_AirDropRamBegin(1) : 0;
             const auto result = staging == -2 ? AirDropArchiveResult::NoMemory :
                                 staging ? AirDropArchiveResult::Invalid : transfer.decode();
-            if (result == AirDropArchiveResult::Ok && transfer.finish() && conn.response("200 OK")) {
+            if (result == AirDropArchiveResult::Ok && transfer.finish()) {
                 state = AirDropSaving;
-                conn.finishUpload();
-                game = transfer.game;
-                transfer.ramHeld = false;
+                if (conn.finishUpload("200 OK")) {
+                    game = transfer.game;
+                    transfer.ramHeld = false;
+                } else {
+                    receiveError = "SENDER CONNECTION LOST";
+                }
             } else {
                 if (stop) return false;
                 const bool noMemory = result == AirDropArchiveResult::NoMemory ||
                                       conn.readError == MBEDTLS_ERR_SSL_ALLOC_FAILED;
                 const bool timedOut = !conn.active();
-                if (noMemory) conn.response("503 Service Unavailable");
-                else conn.response("422 Unprocessable Content");
                 printf("airdrop: upload failed (%d), %lu archive bytes, %lu/%lu ROM bytes\n", int(result),
                        static_cast<unsigned long>(body.consumed),
                        static_cast<unsigned long>(transfer.written), static_cast<unsigned long>(transfer.game.size));
@@ -958,7 +999,10 @@ struct Receiver {
                                      heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
                 if (noMemory) receiveError = "RECEIVER OUT OF MEMORY";
                 else if (timedOut) receiveError = "ROM UPLOAD TIMED OUT";
+                else if (conn.readError) receiveError = "SENDER CONNECTION LOST";
                 else receiveError = "COULD NOT RECEIVE ROM";
+                conn.finishUpload(timedOut ? "408 Request Timeout" : noMemory ? "503 Service Unavailable" :
+                                  "422 Unprocessable Content");
             }
         } else {
             conn.response("404 Not Found");
@@ -1271,6 +1315,7 @@ void worker(void *)
 {
     AirDropGame game;
     CartridgeArchive cartArchive;
+    bool recorded = false;
     const auto target = destination.load();
     if (radioNeedsCleanup && awdl_end() == ESP_OK) {
         radioNeedsCleanup = false;
@@ -1318,6 +1363,7 @@ void worker(void *)
                 Receiver receiver(game, cartArchive);
                 receiver.run(local);
                 verified = receiver.verified;
+                recorded = receiver.recorded;
             }
             printf("airdrop: receiver stack margin %u bytes\n", unsigned(uxTaskGetStackHighWaterMark(nullptr)));
             if (!local && awdl_end() == ESP_OK) radioNeedsCleanup = false;
@@ -1354,6 +1400,7 @@ void worker(void *)
         puts("airdrop: busy or RAM cart unavailable");
     }
     cartArchive.release();
+    if (recorded) recordTransfer(false);
     if (radioNeedsCleanup) puts("airdrop: radio teardown incomplete");
     if (game.size) {
         using Result = AirDropSaveResult;
@@ -1540,6 +1587,7 @@ void NwAirDrop_MenuClosed(void)
 
 extern "C" void NwAirDrop_Register(void)
 {
+    recoverTransfer();
     esp_console_cmd_t cmd{};
     cmd.command = "airdrop";
     cmd.help = "Receive a ROM over AirDrop: airdrop start [auto|device|sd|play|cart]";
