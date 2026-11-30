@@ -65,6 +65,8 @@ constexpr size_t IdentityCapacity = 320;
 constexpr int64_t Second = 1000000;
 constexpr size_t PendingConnections = 4;
 constexpr int64_t HandshakeTimeout = 12 * Second;
+constexpr int64_t AwdlHandshakeTimeout = 20 * Second;
+constexpr int64_t RequestTimeout = 12 * Second;
 constexpr int64_t UploadIdleTimeout = 2 * 60 * Second;
 constexpr int64_t UploadTimeout = 30 * 60 * Second;
 constexpr int64_t UploadCloseTimeout = 8 * Second;
@@ -804,7 +806,7 @@ struct Receiver {
     // A successful Ask can leave this TLS connection open for Upload.
     bool handle(Connection &conn, const sockaddr_in6 &peer, int64_t until)
     {
-        conn.deadline = std::min(until, esp_timer_get_time() + HandshakeTimeout);
+        conn.deadline = std::min(until, esp_timer_get_time() + RequestTimeout);
         if (fromApprovedPeer(peer) && !conn.reserveUploadBuffer()) {
             receiveError = "RECEIVER OUT OF MEMORY";
             conn.response("503 Service Unavailable");
@@ -979,6 +981,7 @@ struct Receiver {
 
     void listenForSenders(int listener, int64_t end, bool local)
     {
+        const int64_t handshakeTimeout = local ? HandshakeTimeout : AwdlHandshakeTimeout;
         std::array<Pending, PendingConnections> pending{};
         std::optional<Connection> connection;
         sockaddr_in6 peer{};
@@ -1012,6 +1015,8 @@ struct Receiver {
                 }
             }
             if (connection && !connection->active()) {
+                if (!stop && !awaitingUpload)
+                    printf("airdrop: %s timed out\n", tlsReady ? "HTTP request" : "TLS handshake");
                 connection.reset();
                 awaitingUpload = false;
             }
@@ -1065,7 +1070,7 @@ struct Receiver {
                                      ((tlsReady || candidate->accepted > accepted) && now - lastProgress >= HandshakeIdle))) {
                 awaitingUpload = false;
                 tlsReady = false;
-                connection.emplace(candidate->fd, std::min(until, now + HandshakeTimeout));
+                connection.emplace(candidate->fd, std::min(until, now + handshakeTimeout));
                 candidate->fd = -1;
                 peer = candidate->peer;
                 accepted = candidate->accepted;
@@ -1077,8 +1082,11 @@ struct Receiver {
             }
             if (connection && !tlsReady && result == 0) {
                 tlsReady = true;
+                // The peer may still be waiting for our final TLS flight.
+                // Start the HTTP request deadline when TLS hands it off.
+                connection->deadline = std::min(until, lastProgress + RequestTimeout);
                 printf("airdrop: TLS ready in %lu ms, %lu ms processing\n",
-                       static_cast<unsigned long>((esp_timer_get_time() - handshakeStart) / 1000),
+                       static_cast<unsigned long>((lastProgress - handshakeStart) / 1000),
                        static_cast<unsigned long>(connection->handshakeWork / 1000));
             } else if (connection && !tlsReady && result != MBEDTLS_ERR_SSL_WANT_READ &&
                        result != MBEDTLS_ERR_SSL_WANT_WRITE) {
