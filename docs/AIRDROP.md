@@ -15,10 +15,36 @@ Mac with the Swift command-line tools, this keeps peer-to-peer discovery active
 for up to ten minutes while Finder handles the transfer. Press **Control-C**
 after the session to stop browsing.
 
-The equivalent serial console commands are `airdrop start [auto|device|sd|play|cart]`,
-`airdrop accept`, `airdrop status`, and `airdrop stop`. While the receiver is
-listening, `airdrop status` reports whether it has synchronized with nearby
-peers and is replying to discovery queries.
+## Send over local Wi-Fi
+
+Use **Local Wi-Fi** for large ROMs such as a full 4 MiB cartridge image.
+The Mac and Chromatic need to be on the same local network. You can keep the
+Mac's usual Wi-Fi settings. The Chromatic joins its saved network.
+
+1. Open **System → AirDrop** on the Chromatic. Press **Left** or **Right**
+   to select **Local Wi-Fi**.
+2. Press **B** to select the destination. Choose **Cartridge** for the
+   OpenAI DevDay cartridge. Press **A** to listen.
+3. Run the command below with the IPv4 address shown on the console.
+   Enter the 20-character code shown below the address when prompted.
+4. Press **A** on the Chromatic to accept the incoming ROM. For the
+   cartridge destination, the command reports the console's verified
+   SHA-256. The final overwrite confirmation appears on the console.
+
+```sh
+./tools/chromatic-airdrop send DISPLAYED_IP /path/to/game.gbc
+```
+
+The command uses Python 3. The ROM is sent directly to the console over TLS
+using the displayed code to verify the receiver. Local Wi-Fi streams the
+raw ROM into the FPGA in 1 KiB writes. It requires no cloud service, USB
+data connection, or SD card for a cartridge transfer.
+
+## Destinations
+
+The serial console also supports `airdrop start [auto|device|sd|play|cart]` for
+Finder or `airdrop local [auto|device|sd|play|cart]` for Local Wi-Fi.
+Use `airdrop status` to see the receive state and `airdrop stop` to cancel.
 
 - **Auto** (default) saves the ROM in the Chromatic's game library. It uses the
   SD card if the console library is unavailable or the ROM will not fit.
@@ -32,7 +58,8 @@ peers and is replying to discovery queries.
   **Cartridge** before listening. The console receives and checks the entire
   ROM, with a separate verification percentage, before showing
   **OVERWRITE CARTRIDGE?**. Press **A** on that screen to
-  replace the game, or **B** to cancel.
+  replace the game, or **B** to cancel. The write erases the current game,
+  saves may be lost, and this workflow makes no backup of the cartridge.
 
   The console checks the flash ID, command set, and erase geometry before
   writing. On the first install, it verifies that a blank sector outside the
@@ -46,7 +73,7 @@ If a selected destination cannot save the ROM, check the result on the
 Chromatic. The sender's completion
 indicates that the ROM arrived. The console shows the result of saving it.
 
-The receiver accepts one ROM from a DvZip-compressed or stored CPIO archive.
+Finder sends one ROM in a DvZip-compressed or stored CPIO archive.
 For the cartridge destination, it receives the archive into FPGA scratch RAM
 in 1 KiB chunks. When the archive fits in the scratch area, the receiver closes
 the Wi-Fi link and shows **UNPACKING ROM...** while decoding it into a separate
@@ -152,8 +179,14 @@ A physical Chromatic received a 4 MiB diagnostic ROM over AWDL, verified it
 in FPGA RAM, and reached the cartridge overwrite prompt. The test canceled
 there and the cartridge writer recorded zero writes. The DevDay flash writer
 passed a host simulation, including model and protection checks, a failed
-journal, and a complete 4 MiB write and readback. Finder with a 4 MiB ROM and
-the first physical cartridge write still need end-to-end verification.
+journal, and a complete 4 MiB write and readback.
+
+A full 4 MiB Doom GBC build reached the cartridge overwrite prompt over
+Local Wi-Fi with the Mac's Wi-Fi on Auto. The sender matched the SHA-256
+reported after the Chromatic read back all 4 MiB. The test canceled
+at the prompt and confirmed zero cartridge erase or program operations.
+Finder timed out with this ROM. The first physical cartridge write still
+needs end-to-end verification.
 
 ## Test the archive reader on a host
 

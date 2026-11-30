@@ -1,11 +1,15 @@
 import argparse
 import fcntl
 import hashlib
+import hmac
+import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -489,6 +493,82 @@ def restore(args):
     print("Restore verified.")
 
 
+def send_rom(args):
+    try:
+        address = ipaddress.IPv4Address(args.address)
+    except ipaddress.AddressValueError as exc:
+        raise Error("Enter the IPv4 address displayed on the Chromatic.") from exc
+
+    suffix = args.rom.suffix.lower()
+    if suffix not in (".gb", ".gbc"):
+        raise Error("Choose a .gb or .gbc file.")
+    filename = re.sub(r"[^A-Za-z0-9_. -]", "_", args.rom.stem)[:59].strip(". ") or "game"
+    code = (args.code or input("Code shown on the Chromatic: ")).strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{20}", code):
+        raise Error("Enter the 20-character code shown under the address.")
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE  # The on-screen code pins the session certificate below.
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
+    connection = http.client.HTTPSConnection(str(address), 8770, timeout=180, context=context)
+    try:
+        with args.rom.open("rb") as source:
+            size = os.fstat(source.fileno()).st_size
+            if not 0x150 <= size <= 4 * 1024 * 1024:
+                raise Error("The ROM must be between 336 bytes and 4 MiB.")
+            connection.connect()
+            certificate = connection.sock.getpeercert(binary_form=True)
+            if not hmac.compare_digest(hashlib.sha256(certificate).hexdigest()[:20], code):
+                raise Error("The Chromatic code did not match. Start a fresh listening session.")
+
+            print("Press A on the Chromatic to accept the incoming ROM.", flush=True)
+            connection.request("POST", "/Ask", body=b"")
+            with connection.getresponse() as reply:
+                reply.read()
+                if reply.status != 200 or reply.will_close:
+                    raise Error(f"The Chromatic could not accept the transfer (HTTP {reply.status}).")
+            # Never reconnect without checking the new TLS session's certificate.
+            connection.auto_open = False
+
+            connection.putrequest("POST", "/Upload")
+            connection.putheader("Content-Length", str(size))
+            connection.putheader("X-Chromatic-File", filename + suffix)
+            connection.endheaders()
+            digest = hashlib.sha256()
+            remaining = size
+            next_progress = 10
+            while remaining:
+                block = source.read(min(8192, remaining))
+                if not block:
+                    raise Error("The ROM changed size during upload.")
+                connection.send(block)
+                digest.update(block)
+                remaining -= len(block)
+                percent = (size - remaining) * 100 // size
+                if percent >= next_progress:
+                    print(f"Sent {percent}%", flush=True)
+                    next_progress = percent + 10
+            print("Waiting for the Chromatic to check the ROM.", flush=True)
+            with connection.getresponse() as reply:
+                if reply.status != 200:
+                    raise Error(f"The Chromatic could not stage the ROM (HTTP {reply.status}).")
+                verified = reply.read(65)
+            if verified:
+                expected = digest.hexdigest()
+                if not hmac.compare_digest(verified, expected.upper().encode("ascii")):
+                    raise Error("The Chromatic reported a different ROM checksum. Cancel on the console.")
+                print(f"Chromatic verified {size:,} bytes (SHA-256 {expected}).")
+                print("The cartridge overwrite decision is on the Chromatic.")
+            else:
+                print("The ROM arrived. Check the Chromatic for the save result.")
+    except (OSError, http.client.HTTPException) as exc:
+        raise Error(f"Local Wi-Fi transfer failed: {exc}") from exc
+    finally:
+        connection.close()
+
+
 def main():
     parser = argparse.ArgumentParser(prog="chromatic-airdrop", description="Set up and use Chromatic AirDrop locally.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -496,6 +576,10 @@ def main():
     commands.add_parser("prepare", help="Download only missing or invalid release files.")
     commands.add_parser("build", help="Build the app with ESP-IDF 5.3.4.")
     commands.add_parser("browse", help="Keep macOS peer-to-peer discovery active while using Finder AirDrop.")
+    sender = commands.add_parser("send", help="Send a ROM to the Chromatic over local Wi-Fi.")
+    sender.add_argument("address", help="IPv4 address shown on the Chromatic.")
+    sender.add_argument("rom", type=Path, help="Local .gb or .gbc file.")
+    sender.add_argument("--code", help="20-character code shown on the Chromatic. Prompts if omitted.")
     commands.add_parser("check", help="Identify the connected Chromatic and check its partition layout.")
     backup = commands.add_parser("backup", help="Back up flash without installing firmware.")
     backup.add_argument("--esp-only", action="store_true", help="Skip the FPGA flash backup.")
@@ -521,6 +605,9 @@ def main():
         if sys.platform != "darwin":
             raise Error("Peer-to-peer browsing for Finder requires macOS.")
         run("xcrun", "swift", ROOT / "tools/chromatic-airdrop-browse.swift", timeout=660)
+        return
+    if args.command == "send":
+        send_rom(args)
         return
     lock_dir = BACKUPS.parent
     lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)

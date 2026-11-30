@@ -38,6 +38,7 @@ typedef struct {
     uint8_t ShareWhy;   // m110s: B: FROM A CHROMATIC did not start (kShare_*): said until a button
 #if CONFIG_NW_AIRDROP
     uint8_t AirDropChoice;
+    bool AirDropLocal;
 #endif
 } Download_t;
 
@@ -277,10 +278,11 @@ OSD_Result_t AirDrop_Draw(void *arg)
     };
     const bool canStart = AirDropCanStart(state);
     const AirDropDestination choice = canStart ? (AirDropDestination)_Ctx.AirDropChoice : NwAirDrop_Destination();
+    const bool local = canStart ? _Ctx.AirDropLocal : NwAirDrop_Local();
     const bool checkingRom = state == AirDropSaving && choice == AirDropCartridge;
     const char *detail = NULL;
     char progress[kTextLen];
-    if (state == AirDropListening) detail = "FROM  THE  SHARE  SHEET";
+    if (state == AirDropListening) detail = local ? NwAirDrop_LocalAddress() : "FROM  THE  SHARE  SHEET";
     else if (state == AirDropApproved) detail = "APPROVED  ON  CHROMATIC";
     else if (state == AirDropReceiving || state == AirDropWritingCartridge || state == AirDropUnpackingCartridge || checkingRom) {
         const int percent = NwAirDrop_Progress();
@@ -296,8 +298,10 @@ OSD_Result_t AirDrop_Draw(void *arg)
     else if (state == AirDropComplete || state == AirDropFailed || state == AirDropSaveFailed)
         detail = NwAirDrop_ResultText();
     else if (state == AirDropIdle && choice == AirDropAuto) detail = "CHROMATIC, THEN SD";
-    const char *R[kRows] = { "AIRDROP", checkingRom ? "VERIFYING  ROM..." : message[state],
-        detail, choices[choice], state == AirDropConfirmCartridge ? "REPLACES  THE  GAME" : NULL,
+    const bool showCode = local && state == AirDropListening;
+    const char *R[kRows] = { local ? "LOCAL  WI-FI" : "AIRDROP", checkingRom ? "VERIFYING  ROM..." : message[state],
+        detail, showCode ? NwAirDrop_LocalCode() : choices[choice],
+        state == AirDropConfirmCartridge ? "REPLACES  THE  GAME" : canStart ? "LEFT/RIGHT:  MODE" : NULL,
         canStart ? "A:  LISTEN" : state == AirDropPending ? "A:  ACCEPT" : state == AirDropConfirmCartridge ? "A:  OVERWRITE" : NULL,
         canStart ? "B:  CHANGE  DESTINATION" : state == AirDropSaving || state == AirDropWritingCartridge ? NULL : "B:  CANCEL" };
     const bool W[kRows] = { true, false, false, false, false, true, true };
@@ -314,7 +318,7 @@ OSD_Result_t AirDrop_OnButton(Button_t Button, ButtonState_t State, void *arg)
     {
         if (state == AirDropPending) NwAirDrop_Approve();
         else if (state == AirDropConfirmCartridge) NwAirDrop_ConfirmCartridge();
-        else if (AirDropCanStart(state)) NwAirDrop_Start((AirDropDestination)_Ctx.AirDropChoice);
+        else if (AirDropCanStart(state)) NwAirDrop_Start((AirDropDestination)_Ctx.AirDropChoice, _Ctx.AirDropLocal);
     }
     else if (Button == kButton_B)
     {
@@ -322,6 +326,11 @@ OSD_Result_t AirDrop_OnButton(Button_t Button, ButtonState_t State, void *arg)
             const unsigned next = (_Ctx.AirDropChoice + 1) % AirDropDestinationCount;
             _Ctx.AirDropChoice = next == AirDropCartridge && !NwAirDrop_CartridgeSupported() ? AirDropAuto : next;
         }
+        NwAirDrop_Cancel();
+    }
+    else if (AirDropCanStart(state) && (Button == kButton_Left || Button == kButton_Right))
+    {
+        _Ctx.AirDropLocal = !_Ctx.AirDropLocal;
         NwAirDrop_Cancel();
     }
     return kOSD_Result_Ok;

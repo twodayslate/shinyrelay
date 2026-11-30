@@ -76,6 +76,9 @@ std::atomic<uint32_t> receivedBytes{0};
 std::atomic<uint32_t> expectedBytes{0};
 std::atomic<int> cartridgeProgress{0};
 char cartridgeTitle[17];
+std::atomic_bool localMode{false};
+char localAddress[INET_ADDRSTRLEN];
+char localCode[21];
 std::atomic_bool stop;
 bool radioNeedsCleanup; // Only accessed by the receive worker.
 
@@ -86,6 +89,18 @@ bool activeState(AirDropState current)
 }
 
 bool toCartridge() { return destination.load() == AirDropCartridge; }
+
+void hexBytes(char *text, const uint8_t *bytes, size_t size)
+{
+    static constexpr char Digits[] = "0123456789ABCDEF";
+    for (size_t i = 0; i < size; ++i) {
+        text[2 * i] = Digits[bytes[i] >> 4];
+        text[2 * i + 1] = Digits[bytes[i] & 15];
+    }
+    text[2 * size] = 0;
+}
+
+bool verifyStagedCartridge(const AirDropGame &game);
 
 int radioEntropy(void *, unsigned char *buffer, size_t size)
 {
@@ -406,6 +421,7 @@ struct Request {
     bool expect = false;
     bool close = false;
     uint32_t length = 0;
+    char file[64] = {};
 
     bool parse(Connection &connection)
     {
@@ -427,6 +443,9 @@ struct Request {
             } else if (!strcasecmp(line, "Transfer-Encoding")) {
                 if (chunked || strcasecmp(value, "chunked")) return false;
                 chunked = true;
+            } else if (!strcasecmp(line, "X-Chromatic-File")) {
+                if (*file || strlen(value) >= sizeof file || strpbrk(value, "/\\")) return false;
+                strcpy(file, value);
             } else if (!strcasecmp(line, "Expect")) {
                 if (strcasecmp(value, "100-continue")) return false;
                 expect = true;
@@ -697,6 +716,7 @@ struct Receiver {
     sockaddr_in6 permitted{};
     int64_t permissionUntil = 0;
     bool ramHeld = false;
+    bool verified = false;
 
     Receiver(AirDropGame &game, CartridgeArchive &cartArchive) : game(game), cartArchive(cartArchive) {}
 
@@ -724,6 +744,54 @@ struct Receiver {
         return size && conn.response("200 OK", reply, size, keepAlive);
     }
 
+    bool stageLocal(Body &body, const Request &req)
+    {
+        Transfer transfer{&body, nullptr, {}};
+        transfer.ramHeld = true;
+        ramHeld = false;
+        if (toCartridge() && CfRc_AirDropRamBegin(1)) {
+            receiveError = "COULD NOT START STAGING";
+            return body.conn.response("503 Service Unavailable");
+        }
+        Transfer::begin(&transfer, req.length, req.file);
+        uint8_t block[1024];
+        int count;
+        do {
+            count = body.read(block, sizeof block);
+        } while (count > 0 && Transfer::write(&transfer, block, count));
+        if (count || !transfer.finish()) {
+            if (stop) return false;
+            receiveError = "COULD NOT STAGE ROM";
+            return body.conn.response("422 Unprocessable Content");
+        }
+
+        state = AirDropSaving;
+        char sha[65];
+        if (toCartridge()) {
+            if (!transfer.game.fitsCartridge) {
+                receiveError = "ROM DOES NOT MATCH DEVDAY MBC5";
+                return body.conn.response("422 Unprocessable Content");
+            }
+            if (!verifyStagedCartridge(transfer.game)) {
+                receiveError = "STAGED ROM CHECK FAILED";
+                return body.conn.response("422 Unprocessable Content");
+            }
+            verified = true;
+            hexBytes(sha, transfer.game.sha, sizeof transfer.game.sha);
+            printf("airdrop: verified %lu staged ROM bytes, SHA-256 %s\n",
+                   static_cast<unsigned long>(transfer.game.size), sha);
+        }
+        body.conn.deadline = esp_timer_get_time() + HandshakeTimeout;
+        if (!body.conn.response("200 OK", toCartridge() ? sha : nullptr, toCartridge() ? 64 : 0)) {
+            receiveError = "SENDER CONNECTION LOST";
+            return false;
+        }
+        game = transfer.game;
+        transfer.ramHeld = false;
+        body.conn.finishUpload();
+        return true;
+    }
+
     // A successful Ask can leave this TLS connection open for Upload.
     bool handle(Connection &conn, const sockaddr_in6 &peer, int64_t until)
     {
@@ -735,6 +803,15 @@ struct Receiver {
         }
         Request req;
         if (!req.parse(conn)) return false;
+        const bool local = localMode.load();
+        if (local && !strcmp(req.route, "/Upload")) {
+            const char *extension = strrchr(req.file, '.');
+            if (!extension || (strcasecmp(extension, ".gb") && strcasecmp(extension, ".gbc")) ||
+                !req.hasLength || req.length < 0x150 || req.length > CF_RC_ROM_MAX) {
+                conn.response("400 Bad Request");
+                return false;
+            }
+        }
         if (req.expect) {
             constexpr char Continue[] = "HTTP/1.1 100 Continue\r\n\r\n";
             if (!conn.write(Continue, sizeof Continue - 1)) return false;
@@ -786,7 +863,8 @@ struct Receiver {
             // The cartridge path only needs one DMA row while receiving.
             // It leaves the existing game core running for the menu.
             ramHeld = !toCartridge();
-            const int staging = ramHeld ? CfRc_AirDropRamBegin(0) : cartArchive.reserve() ? 0 : -2;
+            const int staging = ramHeld ? CfRc_AirDropRamBegin(0) :
+                                local || cartArchive.reserve() ? 0 : -2;
             if (staging) {
                 printf("airdrop: could not prepare ROM staging (%d)\n", staging);
                 receiveError = staging == -2 ? "RECEIVER OUT OF MEMORY" : "GAME STORAGE BUSY";
@@ -804,7 +882,7 @@ struct Receiver {
             puts("airdrop: approved, waiting for upload");
             return !req.close;
         } else if (!strcmp(req.route, "/Upload")) {
-            if (!(ramHeld || cartArchive.row) || !fromApprovedPeer(peer)) {
+            if (!(ramHeld || cartArchive.row || (local && toCartridge())) || !fromApprovedPeer(peer)) {
                 conn.response("403 Forbidden");
                 return false;
             }
@@ -812,6 +890,10 @@ struct Receiver {
             conn.beginUpload();
             state = AirDropReceiving;
             puts("airdrop: receiving upload");
+            if (local) {
+                stageLocal(body, req);
+                return false;
+            }
             if (toCartridge()) {
                 expectedBytes = req.length;
                 const int received = cartArchive.receive(body);
@@ -885,7 +967,7 @@ struct Receiver {
         }
     };
 
-    void listenForSenders(int listener, int64_t end)
+    void listenForSenders(int listener, int64_t end, bool local)
     {
         std::array<Pending, PendingConnections> pending{};
         std::optional<Connection> connection;
@@ -979,8 +1061,18 @@ struct Receiver {
             if (!FD_ISSET(listener, &readable)) continue;
             for (size_t i = 0; i < pending.size(); ++i) {
                 Pending incoming;
-                socklen_t size = sizeof incoming.peer;
-                incoming.fd = accept(listener, reinterpret_cast<sockaddr *>(&incoming.peer), &size);
+                if (local) {
+                    sockaddr_in address{};
+                    socklen_t size = sizeof address;
+                    incoming.fd = accept(listener, reinterpret_cast<sockaddr *>(&address), &size);
+                    // Represent both kinds of peer in the same approval record.
+                    incoming.peer.sin6_family = AF_INET6;
+                    incoming.peer.sin6_addr.s6_addr[10] = incoming.peer.sin6_addr.s6_addr[11] = 0xff;
+                    memcpy(&incoming.peer.sin6_addr.s6_addr[12], &address.sin_addr, sizeof address.sin_addr);
+                } else {
+                    socklen_t size = sizeof incoming.peer;
+                    incoming.fd = accept(listener, reinterpret_cast<sockaddr *>(&incoming.peer), &size);
+                }
                 if (incoming.fd < 0) break;
                 mbedtls_net_context net{incoming.fd};
                 if (mbedtls_net_set_nonblock(&net)) {
@@ -1001,7 +1093,7 @@ struct Receiver {
         for (auto &entry : pending) entry.closeSocket();
     }
 
-    bool run()
+    bool run(bool local)
     {
         const int tlsError = server.init();
         if (tlsError) {
@@ -1009,29 +1101,48 @@ struct Receiver {
             return false;
         }
         AwdlIdentity id;
-        awdl_identity(&id);
-        sockaddr_in6 addr{};
-        addr.sin6_family = AF_INET6;
-        addr.sin6_port = htons(AirDropPort);
-        memcpy(&addr.sin6_addr, id.ll, sizeof id.ll);
-        addr.sin6_scope_id = awdl_netif_index();
-        int listener = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+        sockaddr_in station{};
+        sockaddr_in6 direct{};
+        const sockaddr *address;
+        socklen_t addressLength;
+        if (local) {
+            station.sin_family = AF_INET;
+            station.sin_port = htons(AirDropPort);
+            if (inet_pton(AF_INET, localAddress, &station.sin_addr) != 1) return false;
+            address = reinterpret_cast<const sockaddr *>(&station);
+            addressLength = sizeof station;
+            uint8_t hash[32];
+            cf_sha256_t ctx;
+            cf_sha256_init(&ctx);
+            cf_sha256_update(&ctx, server.cert.raw.p, server.cert.raw.len);
+            cf_sha256_final(&ctx, hash);
+            hexBytes(localCode, hash, (sizeof localCode - 1) / 2);
+        } else {
+            awdl_identity(&id);
+            direct.sin6_family = AF_INET6;
+            direct.sin6_port = htons(AirDropPort);
+            memcpy(&direct.sin6_addr, id.ll, sizeof id.ll);
+            direct.sin6_scope_id = awdl_netif_index();
+            address = reinterpret_cast<const sockaddr *>(&direct);
+            addressLength = sizeof direct;
+        }
+        int listener = socket(address->sa_family, SOCK_STREAM, IPPROTO_TCP);
         if (listener < 0) return false;
         mbedtls_net_context net{listener};
         const int one = 1;
         setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-        if (bind(listener, reinterpret_cast<sockaddr *>(&addr), sizeof addr) ||
+        if (bind(listener, address, addressLength) ||
             listen(listener, PendingConnections) || mbedtls_net_set_nonblock(&net)) {
-            printf("airdrop: cannot listen on AWDL (%d)\n", errno);
+            printf("airdrop: cannot listen on %s (%d)\n", local ? "local Wi-Fi" : "AWDL", errno);
             close(listener);
             return false;
         }
-        AirDropStartDiscovery(id);
+        if (!local) AirDropStartDiscovery(id);
         state = AirDropListening;
         const int64_t end = esp_timer_get_time() + 120 * Second;
-        listenForSenders(listener, end);
+        listenForSenders(listener, end, local);
         close(listener);
-        AirDropStopDiscovery();
+        if (!local) AirDropStopDiscovery();
         return game.size != 0 || cartArchive.ready;
     }
 };
@@ -1057,7 +1168,7 @@ bool verifyStagedCartridge(const AirDropGame &game)
     return memcmp(sha, game.sha, sizeof sha) == 0;
 }
 
-AirDropSaveResult saveToCartridge(const AirDropGame &game)
+AirDropSaveResult saveToCartridge(const AirDropGame &game, bool verified)
 {
     using Result = AirDropSaveResult;
     if (!game.fitsCartridge) {
@@ -1067,7 +1178,7 @@ AirDropSaveResult saveToCartridge(const AirDropGame &game)
     }
     // Check every byte after closing the wireless session and before asking
     // the owner to replace the game. Uploads only sample the PSRAM readback.
-    if (!verifyStagedCartridge(game)) {
+    if (!verified && !verifyStagedCartridge(game)) {
         saveError = "STAGED ROM CHECK FAILED";
         CfRc_AirDropRamDiscard();
         return Result::Failed;
@@ -1138,35 +1249,62 @@ void worker(void *)
     if (!radioNeedsCleanup && !stop && !CWL_NetHeld() && !CWL_CartHeld() && !NW_RecvHeld() &&
         !CfDev_AirDropBusy(target == AirDropCartridge) && !CfRc_Playing() &&
         CfDev_FpgaVersion(&major, &minor) && major == 18 && minor >= CF_RC_FPGA_MINOR && !CfDev_FpgaRecovery()) {
-        CWL_NetHold(true);
+        const bool local = localMode.load();
+        if (local) CWL_RecvHold(true);
+        else CWL_NetHold(true);
         NW_RecvHold(true);
         CfRc_Trim();
         Sd_Lend();
         const bool quiet = CwlOnline_Quiet(5000) && NW_DropClient(5000);
-        esp_err_t error = quiet && !stop ? CWL_WifiDriverInit() : ESP_ERR_INVALID_STATE;
-        if (error == ESP_OK) {
+        esp_err_t error = ESP_ERR_INVALID_STATE;
+        if (quiet && !stop) {
             (void)CfRc_LibNetClose();
             (void)CfRc_LibSettle(1500);
-            error = awdl_begin();
+            if (local) {
+                const int64_t joinDeadline = esp_timer_get_time() + 25 * Second;
+                while (!stop && esp_timer_get_time() < joinDeadline && (!CWL_RecvHeld() || !CWL_IsOnline()))
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                if (!stop && CWL_RecvHeld() && CWL_IsOnline()) {
+                    CWL_GetIpText(localAddress, sizeof localAddress);
+                    error = *localAddress ? ESP_OK : ESP_ERR_INVALID_STATE;
+                }
+                if (error != ESP_OK) receiveError = "JOIN WI-FI IN SYSTEM";
+            } else {
+                error = CWL_WifiDriverInit();
+                if (error == ESP_OK) error = awdl_begin();
+            }
         }
+        bool verified = false;
         if (error == ESP_OK) {
-            radioNeedsCleanup = true;
+            radioNeedsCleanup = !local;
             printf("airdrop: free heap %zu bytes after Wi-Fi start\n",
                    heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
             {
                 Receiver receiver(game, cartArchive);
-                receiver.run();
+                receiver.run(local);
+                verified = receiver.verified;
             }
             printf("airdrop: receiver stack margin %u bytes\n", unsigned(uxTaskGetStackHighWaterMark(nullptr)));
-            if (awdl_end() == ESP_OK) radioNeedsCleanup = false;
+            if (!local && awdl_end() == ESP_OK) radioNeedsCleanup = false;
         } else {
             printf("airdrop: radio start failed: %s\n", esp_err_to_name(error));
         }
         if (!radioNeedsCleanup) {
             if (cartArchive.ready && !stop && unpackCartridgeArchive(cartArchive, game)) state = AirDropSaving;
-            if (game.size) saveResult = target == AirDropCartridge ? saveToCartridge(game) : AirDropStore(game, target);
+            // Close the station session before using the cartridge writer's heap.
+            // NetHold also keeps the MCU awake while the confirmation is displayed.
+            if (local && game.size) CWL_NetHold(true);
+            if (local && game.size && !CWL_RecvHeld()) {
+                if (target == AirDropCartridge) CfRc_AirDropRamDiscard();
+                else CfRc_RamRelease();
+                saveError = "WI-FI DID NOT CLOSE";
+                saveResult = AirDropSaveResult::Failed;
+            } else if (game.size) {
+                saveResult = target == AirDropCartridge ? saveToCartridge(game, verified) : AirDropStore(game, target);
+            }
             NW_RecvHold(false);
-            CWL_NetHold(false);
+            if (local) CWL_RecvHold(false);
+            if (!local || game.size) CWL_NetHold(false);
         } else {
             if (!receiveError) receiveError = "WI-FI DID NOT CLOSE";
             if (game.size) {
@@ -1210,6 +1348,10 @@ int command(int argc, char **argv)
         if (toCartridge() && (current == AirDropSaving || current == AirDropWritingCartridge))
             printf("airdrop: progress %d%%\n", NwAirDrop_Progress());
         if (current == AirDropApproved || current == AirDropListening || current == AirDropPending || current == AirDropReceiving) {
+            if (localMode) {
+                printf("airdrop: local %s:%u code %s\n", localAddress, AirDropPort, localCode);
+                return 0;
+            }
             struct AwdlStatus link;
             awdl_status_read(&link);
             AwdlIdentity identity;
@@ -1234,18 +1376,19 @@ int command(int argc, char **argv)
         if (*NwAirDrop_ResultText()) puts(NwAirDrop_ResultText());
         return 0;
     }
-    if (argc >= 2 && argc <= 3 && !strcmp(argv[1], "start")) {
-        if (argc == 2 || !strcmp(argv[2], "auto")) return NwAirDrop_Start(AirDropAuto);
-        if (!strcmp(argv[2], "device")) return NwAirDrop_Start(AirDropDevice);
-        if (!strcmp(argv[2], "sd")) return NwAirDrop_Start(AirDropSdCard);
-        if (!strcmp(argv[2], "play")) return NwAirDrop_Start(AirDropPlayNow);
-        if (!strcmp(argv[2], "cart")) return NwAirDrop_Start(AirDropCartridge);
+    if (argc >= 2 && argc <= 3 && (!strcmp(argv[1], "start") || !strcmp(argv[1], "local"))) {
+        const bool local = !strcmp(argv[1], "local");
+        if (argc == 2 || !strcmp(argv[2], "auto")) return NwAirDrop_Start(AirDropAuto, local);
+        if (!strcmp(argv[2], "device")) return NwAirDrop_Start(AirDropDevice, local);
+        if (!strcmp(argv[2], "sd")) return NwAirDrop_Start(AirDropSdCard, local);
+        if (!strcmp(argv[2], "play")) return NwAirDrop_Start(AirDropPlayNow, local);
+        if (!strcmp(argv[2], "cart")) return NwAirDrop_Start(AirDropCartridge, local);
     }
     if (argc == 2) {
         if (!strcmp(argv[1], "accept")) { NwAirDrop_Approve(); return 0; }
         if (!strcmp(argv[1], "stop")) { NwAirDrop_Cancel(); return 0; }
     }
-    puts("usage: airdrop start [auto|device|sd|play|cart], or airdrop [accept|status|stop]");
+    puts("usage: airdrop [start|local] [auto|device|sd|play|cart], or airdrop [accept|status|stop]");
     return 1;
 }
 
@@ -1298,7 +1441,11 @@ int NwAirDrop_Active(void)
 int NwAirDrop_CartridgeSupported(void) { return CfDev_AirDropCartSupported(); }
 const char *NwAirDrop_CartridgeTitle(void) { return cartridgeTitle; }
 
-int NwAirDrop_Start(AirDropDestination target)
+int NwAirDrop_Local(void) { return localMode; }
+const char *NwAirDrop_LocalAddress(void) { return localAddress; }
+const char *NwAirDrop_LocalCode(void) { return localCode; }
+
+int NwAirDrop_Start(AirDropDestination target, int local)
 {
     auto previous = state.load();
     if (target < AirDropAuto || target >= AirDropDestinationCount || activeState(previous)) return 1;
@@ -1308,6 +1455,7 @@ int NwAirDrop_Start(AirDropDestination target)
     }
     if (!state.compare_exchange_strong(previous, AirDropStarting)) return 1;
     destination = target;
+    localMode = local != 0;
     saveResult = AirDropSaveResult::None;
     receiveError = nullptr;
     saveError = nullptr;
@@ -1317,6 +1465,7 @@ int NwAirDrop_Start(AirDropDestination target)
     stop = false;
     // The worker decodes ROMs while nested below the TLS and HTTP handlers.
     if (xTaskCreate(worker, "airdrop", 12288, nullptr, 3, nullptr) != pdPASS) {
+        receiveError = "RECEIVER OUT OF MEMORY";
         state = AirDropFailed;
         return 1;
     }
