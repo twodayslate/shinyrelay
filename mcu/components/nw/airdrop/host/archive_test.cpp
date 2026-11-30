@@ -46,6 +46,14 @@ static Bytes encode(const Bytes &archive, bool compressed)
     return encoded;
 }
 
+static AirDropArchiveFraming frame(const Bytes &body)
+{
+    AirDropArchiveFraming framing;
+    for (size_t pos = 0; pos < body.size(); pos += 11)
+        framing.append(body.data() + pos, std::min<size_t>(11, body.size() - pos));
+    return framing;
+}
+
 struct Fixture {
     const Bytes &body;
     Bytes rom;
@@ -105,18 +113,17 @@ struct Fixture {
 
     bool hasTrailer()
     {
-        AirDropArchiveFraming framing;
-        for (size_t pos = 0; pos < body.size(); pos += 11)
-            framing.append(body.data() + pos, std::min<size_t>(11, body.size() - pos));
+        const auto framing = frame(body);
         if (!framing.atRecordEnd()) return false;
         offset = framing.lastRecordOffset();
         assert(offset > 0 && offset < body.size());
-        return AirDropArchiveEndsInTrailer({this, read, begin, write, readHistory, writeHistory});
+        return AirDropCheckArchiveTrailer({this, read, begin, write, readHistory, writeHistory}) == AirDropArchiveResult::Ok;
     }
 };
 
 int main()
 {
+    assert(!frame({0, 0, 0, 0}).hasTerminator());
     // Include overlapping copies and a repeated pattern spanning the 32 KiB ring.
     Bytes rom(196608);
     uint32_t prng = 3;
@@ -141,14 +148,17 @@ int main()
         assert((decoded.historyReads > 0) == compressed);
         Fixture trailer{body};
         assert(trailer.hasTrailer() && trailer.rom.empty());
+        assert(!frame(body).hasTerminator());
 
         Bytes terminated = body;
         appendLength(terminated, 0);
+        assert(frame(terminated).hasTerminator());
         Fixture withTerminator{terminated};
         assert(withTerminator.decode() == AirDropArchiveResult::Ok);
         Fixture terminatedTrailer{terminated};
         assert(terminatedTrailer.hasTrailer());
         terminated.push_back(0);
+        assert(!frame(terminated).hasTerminator());
         Fixture trailing{terminated};
         assert(trailing.decode() == AirDropArchiveResult::Invalid);
         Fixture trailingAfterTerminator{terminated};

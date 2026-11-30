@@ -268,6 +268,7 @@ OSD_Result_t AirDrop_Draw(void *arg)
         [AirDropConfirmCartridge] = "OVERWRITE  CARTRIDGE?",
         [AirDropWritingCartridge] = "WRITING  CARTRIDGE...",
         [AirDropUnpackingCartridge] = "UNPACKING  ROM...",
+        [AirDropCanceling] = "CANCELING...",
     };
     static const char *const choices[AirDropDestinationCount] = {
         [AirDropAuto] = "AUTO",
@@ -305,7 +306,8 @@ OSD_Result_t AirDrop_Draw(void *arg)
         detail, failedKiB ? progress : showCode ? NwAirDrop_LocalCode() : choices[choice],
         failedKiB ? choices[choice] : state == AirDropConfirmCartridge ? "REPLACES  THE  GAME" : canStart ? "LEFT/RIGHT:  MODE" : NULL,
         state == AirDropFailed ? "A:  TRY  AGAIN" : canStart ? "A:  LISTEN" : state == AirDropPending ? "A:  ACCEPT" : state == AirDropConfirmCartridge ? "A:  OVERWRITE" : NULL,
-        canStart ? "B:  CHANGE  DESTINATION" : state == AirDropSaving || state == AirDropWritingCartridge ? NULL : "B:  CANCEL" };
+        canStart ? "B:  CHANGE  DESTINATION" : state == AirDropCanceling || state == AirDropWritingCartridge ||
+                                              (state == AirDropSaving && !checkingRom) ? NULL : "B:  CANCEL" };
     const bool W[kRows] = { true, false, false, false, false, true, true };
     Rows(arg, R, W);
     return kOSD_Result_Ok;

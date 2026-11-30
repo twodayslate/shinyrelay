@@ -69,6 +69,7 @@ constexpr int64_t HandshakeTimeout = 12 * Second;
 constexpr int64_t AwdlHandshakeTimeout = 20 * Second;
 constexpr int64_t RequestTimeout = 12 * Second;
 constexpr int64_t ArchiveEndWait = 6 * Second;
+constexpr int64_t ArchiveTrailerCheckTime = 500000;
 constexpr int64_t UploadIdleTimeout = 2 * 60 * Second;
 constexpr int64_t UploadTimeout = 30 * 60 * Second;
 constexpr int64_t UploadCloseTimeout = 8 * Second;
@@ -578,63 +579,6 @@ struct Body {
     }
 };
 
-struct ArchiveCheckHistory {
-    static constexpr size_t Rows = 4;
-    static constexpr uint32_t Caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    static constexpr uint32_t HeapReserve = 3 * 1024;
-    struct Row {
-        uint8_t *data = nullptr;
-        uint32_t offset = UINT32_MAX;
-    };
-    std::array<Row, Rows> rows{};
-    size_t count = 0;
-    bool reserved = false;
-
-    ~ArchiveCheckHistory()
-    {
-        for (const auto &row : rows) heap_caps_free(row.data);
-    }
-
-    int read(uint32_t offset, uint8_t *data)
-    {
-        if (!reserved) {
-            reserved = true;
-            // The inflater and the scratch read buffer are already allocated.
-            for (auto &row : rows) {
-                if (heap_caps_get_free_size(Caps) < HeapReserve + CF_INFL_STREAM_SEGMENT) break;
-                row.data = static_cast<uint8_t *>(heap_caps_malloc(CF_INFL_STREAM_SEGMENT, Caps));
-                if (!row.data) break;
-                ++count;
-            }
-        }
-        const auto end = rows.begin() + count;
-        auto match = std::find_if(rows.begin(), end, [offset](const Row &row) { return row.offset == offset; });
-        if (match == end) {
-            const uint32_t scratch = ArchiveCapacity + offset;
-            // A history lookup is a single row, with no read-ahead.
-            const int error = CfRc_ScratchReadFast(scratch, data, CF_INFL_STREAM_SEGMENT, scratch + CF_INFL_STREAM_SEGMENT);
-            if (!count || error) return error;
-            match = end - 1;
-            match->offset = offset;
-            memcpy(match->data, data, CF_INFL_STREAM_SEGMENT);
-        } else {
-            memcpy(data, match->data, CF_INFL_STREAM_SEGMENT);
-        }
-        std::rotate(rows.begin(), match, match + 1);
-        return 0;
-    }
-
-    int write(uint32_t offset, const uint8_t *data)
-    {
-        const int error = CfRc_ScratchWriteKib(ArchiveCapacity + offset, data);
-        if (error) return error;
-        for (auto &row : rows) {
-            if (row.offset == offset) memcpy(row.data, data, CF_INFL_STREAM_SEGMENT);
-        }
-        return 0;
-    }
-};
-
 struct CartridgeArchive {
     uint8_t *row = nullptr;
     uint32_t size = 0;
@@ -667,10 +611,12 @@ struct CartridgeArchive {
             while (used < ScratchRow) {
                 const int count = body.read(row + used, ScratchRow - used, body.consumed != checkedAt);
                 if (count == Body::BetweenChunks) {
-                    checkedAt = body.consumed;
-                    if (!framing.atRecordEnd()) continue;
-                    const int complete = checkArchiveEnd(used, framing.lastRecordOffset());
-                    if (complete) return complete;
+                    if (framing.hasTerminator()) break;
+                    const auto result = framing.atRecordEnd() ? checkArchiveTrailer(body.conn, used, framing.lastRecordOffset())
+                                                              : AirDropArchiveResult::Invalid;
+                    if (result == AirDropArchiveResult::Ok) break;
+                    // Wi-Fi and TLS may temporarily occupy the inflater's heap.
+                    if (result != AirDropArchiveResult::NoMemory) checkedAt = body.consumed;
                     continue;
                 }
                 if (count < 0) return -1;
@@ -690,73 +636,61 @@ struct CartridgeArchive {
         return !body.chunked && !body.remaining ? 1 : 0;
     }
 
-    int checkArchiveEnd(uint32_t used, uint32_t lastRecord)
+    AirDropArchiveResult checkArchiveTrailer(Connection &conn, uint32_t used, uint32_t lastRecord)
     {
-        // Finder can leave the final HTTP chunk pending. A complete CPIO
-        // trailer lets us acknowledge receipt before unpacking the ROM.
-        const uint32_t candidateChecksum = used ? cf_crc32(checksum, row, used) : checksum;
-        if (used) {
-            memset(row + used, 0, ScratchRow - used);
-            if (CfRc_ScratchWriteKib(size, row)) return -1;
-        }
-        CartridgeArchive candidate{row, size + used, candidateChecksum};
+        // Finder can leave the final HTTP chunk pending. Check only the last
+        // record so pauses between records do not block the incoming stream.
+        // No plaintext is buffered here. Borrow that row buffer and leave the
+        // still unflushed bytes in the upload row untouched.
+        static_assert(sizeof conn.buffer == ScratchRow);
         const int64_t started = esp_timer_get_time();
-        printf("airdrop: checking archive end at %lu bytes\n", static_cast<unsigned long>(candidate.size));
-        struct {
-            CartridgeArchive &archive;
-            ArchiveCheckHistory history;
-            bool tailOnly = false;
-        } check{candidate, {}};
-        using Check = decltype(check);
+        struct Check {
+            CartridgeArchive archive;
+            const uint8_t *tail;
+            uint32_t tailSize;
+            int64_t deadline;
+            bool active() const { return !stop && esp_timer_get_time() < deadline; }
+        } check{{conn.buffer, size, 0, lastRecord}, row, used, started + ArchiveTrailerCheckTime};
         const AirDropArchiveIO probe{
             &check,
             [](void *context, uint8_t *data, size_t len) {
                 auto &check = *static_cast<Check *>(context);
-                return stop ? -1 : check.archive.read(data, len, !check.tailOnly, !check.tailOnly);
+                if (!check.active()) return -1;
+                auto &archive = check.archive;
+                if (archive.position < archive.size) return archive.read(data, len, false);
+                const uint32_t offset = archive.position - archive.size;
+                const size_t count = std::min<size_t>(len, check.tailSize - offset);
+                memcpy(data, check.tail + offset, count);
+                archive.position += count;
+                return int(count);
             },
-            [](void *, uint32_t, const char *) { return true; },
-            [](void *, const uint8_t *, size_t) { return !stop; },
+            nullptr,
+            nullptr,
             [](void *context, uint32_t offset, uint8_t *data) {
-                return static_cast<Check *>(context)->history.read(offset, data);
+                const uint32_t scratch = ArchiveCapacity + offset;
+                return static_cast<Check *>(context)->active()
+                    ? CfRc_ScratchReadFast(scratch, data, CF_INFL_STREAM_SEGMENT, scratch + CF_INFL_STREAM_SEGMENT) : -1;
             },
             [](void *context, uint32_t offset, const uint8_t *data) {
-                return static_cast<Check *>(context)->history.write(offset, data);
+                return static_cast<Check *>(context)->active() ? CfRc_ScratchWriteKib(ArchiveCapacity + offset, data) : -1;
             },
         };
-        bool trailer = false;
-        if (lastRecord) {
-            candidate.position = lastRecord;
-            check.tailOnly = true;
-            trailer = AirDropArchiveEndsInTrailer(probe);
-            candidate.position = 0;
-            check.tailOnly = false;
-        }
-        const auto result = trailer ? AirDropArchiveResult::Ok : AirDropReadArchive(probe, CF_RC_ROM_MAX);
+        const auto result = AirDropCheckArchiveTrailer(probe);
         if (result == AirDropArchiveResult::Ok) {
-            size = candidate.size;
-            checksum = candidateChecksum;
-            printf("airdrop: verified archive %s without final HTTP chunk in %lu ms\n", trailer ? "trailer" : "end",
+            printf("airdrop: verified archive trailer without final HTTP chunk in %lu ms\n",
                    static_cast<unsigned long>((esp_timer_get_time() - started) / 1000));
-            return 1;
         }
-        printf("airdrop: archive end check at %lu bytes needs more data or failed (%d)\n",
-               static_cast<unsigned long>(candidate.size), int(result));
-        if (used && CfRc_PsramRead(CF_RC_SCRATCH_BASE + size, row, used)) return -1;
-        return 0;
+        return result;
     }
 
-    int read(uint8_t *dst, size_t len, bool fast = false, bool verifyWhole = true)
+    int read(uint8_t *dst, size_t len, bool verifyWhole = true)
     {
         if (position == size) return 0;
         const uint32_t inRow = position % ScratchRow;
         const uint32_t start = position - inRow;
         if (start != bufferedRow) {
             const uint32_t count = std::min(ScratchRow, size - start);
-            // The archive CRC detects stale reads. Keep read-ahead off because
-            // the decoder interleaves archive reads and history window I/O.
-            const int error = fast ? CfRc_ScratchReadFast(start, row, count, start + count)
-                                   : CfRc_PsramRead(CF_RC_SCRATCH_BASE + start, row, count);
-            if (error) return -1;
+            if (CfRc_PsramRead(CF_RC_SCRATCH_BASE + start, row, count)) return -1;
             bufferedRow = start;
         }
         const size_t count = std::min({len, size_t(ScratchRow - inRow), size_t(size - position)});
@@ -1389,11 +1323,12 @@ struct Receiver {
 
 bool verifyStagedCartridge(const AirDropGame &game)
 {
-    if (CfRc_RamReadBegin()) return false;
+    if (stop || CfRc_RamReadBegin()) return false;
     cf_sha256_t hash;
     cf_sha256_init(&hash);
     uint8_t block[1024];
     for (uint32_t off = 0; off < game.size; off += sizeof block) {
+        if (stop) return false;
         const uint32_t bytes = std::min<uint32_t>(sizeof block, game.size - off);
         const int error = CfRc_PsramRead(CF_RC_ROM_BASE + off, block, bytes);
         if (error) {
@@ -1582,7 +1517,7 @@ void worker(void *)
 int command(int argc, char **argv)
 {
     if (argc == 1 || (argc == 2 && !strcmp(argv[1], "status"))) {
-        const auto current = state.load();
+        const auto current = NwAirDrop_State();
         printf("airdrop: state %d, free heap %zu, largest heap block %zu\n", int(current),
                heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
@@ -1641,7 +1576,11 @@ int command(int argc, char **argv)
 
 } // namespace
 
-AirDropState NwAirDrop_State(void) { return state; }
+AirDropState NwAirDrop_State(void)
+{
+    const auto current = state.load();
+    return stop && current != AirDropWritingCartridge && activeState(current) ? AirDropCanceling : current;
+}
 AirDropDestination NwAirDrop_Destination(void) { return destination; }
 unsigned NwAirDrop_ReceivedBytes(void) { return receivedBytes.load(); }
 
@@ -1736,8 +1675,8 @@ void NwAirDrop_ConfirmCartridge(void)
 void NwAirDrop_Cancel(void)
 {
     auto previous = state.load();
-    if (previous == AirDropSaving || previous == AirDropWritingCartridge) return;
-    stop = true;
+    if ((previous == AirDropSaving && !toCartridge()) || previous == AirDropWritingCartridge) return;
+    if (!stop.exchange(true) && activeState(previous)) puts("airdrop: cancel requested");
     if (previous == AirDropComplete || previous == AirDropFailed || previous == AirDropSaveFailed)
         state.compare_exchange_strong(previous, AirDropIdle);
 }

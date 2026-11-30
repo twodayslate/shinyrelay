@@ -303,14 +303,18 @@ AirDropArchiveResult AirDropReadArchive(const AirDropArchiveIO &io, uint32_t max
     return count == 0 && decoder.cpio.stage == Cpio::Stage::Done ? Result::Ok : Result::Invalid;
 }
 
-bool AirDropArchiveEndsInTrailer(const AirDropArchiveIO &io)
+AirDropArchiveResult AirDropCheckArchiveTrailer(const AirDropArchiveIO &io)
 {
+    using Result = AirDropArchiveResult;
     CpioTrailer trailer;
     Decoder decoder{io, 0, &trailer};
     uint8_t header[4];
-    if (!decoder.readExact(header, sizeof header) ||
-        decoder.readRecord(be32(header)) != AirDropArchiveResult::Ok || !trailer.complete()) return false;
+    if (!decoder.readExact(header, sizeof header)) return Result::Invalid;
+    const auto result = decoder.readRecord(be32(header));
+    if (result != Result::Ok) return result;
+    if (!trailer.complete()) return Result::Invalid;
     const int count = io.read(io.context, header, 1);
-    return count == 0 || (count == 1 && decoder.readExact(header + 1, 3) &&
-                         be32(header) == 0 && io.read(io.context, header, 1) == 0);
+    if (count == 0 || (count == 1 && decoder.readExact(header + 1, 3) &&
+                       be32(header) == 0 && io.read(io.context, header, 1) == 0)) return Result::Ok;
+    return Result::Invalid;
 }

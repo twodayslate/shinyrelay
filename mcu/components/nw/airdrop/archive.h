@@ -22,6 +22,7 @@ public:
     void append(const uint8_t *data, size_t size);
     bool atRecordEnd() const { return valid && !headerBytes && !remaining; }
     uint32_t lastRecordOffset() const { return lastRecord; }
+    bool hasTerminator() const { return valid && terminated && consumed > 4; }
 
 private:
     uint32_t header = 0;
@@ -36,4 +37,4 @@ private:
 AirDropArchiveResult AirDropReadArchive(const AirDropArchiveIO &io, uint32_t maxRom);
 // Check the terminal CPIO entry in the last DVZIP record. The caller still
 // decodes the whole archive and checks the ROM before using any file contents.
-bool AirDropArchiveEndsInTrailer(const AirDropArchiveIO &io);
+AirDropArchiveResult AirDropCheckArchiveTrailer(const AirDropArchiveIO &io);
