@@ -593,6 +593,7 @@ static void sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
   // silently drops. Count ALL data-type frames on ch6 as a diagnostic.
   const bool is_data = (fc & 0x0c) == 0x08;
   const bool is_unicast = !(pl[4] & 1);
+  const bool addressed_data = is_data && is_unicast;
   if (is_data) {
     g_diag.data_any++;
     if (memcmp(&pl[16], AWDL_BSSID, 6) != 0) return;
@@ -604,14 +605,15 @@ static void sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
 
   // Drop rather than wait when the consumer is behind: this is the WiFi task, and
   // blocking here costs the transmit window. awdl_ring counts what was dropped.
-  int slot = awdl_ring_reserve(&g_ring_cur);
+  // A burst of action frames or multicast must leave capacity for TCP.
+  int slot = awdl_ring_reserve_for(&g_ring_cur, addressed_data ? 0 : 1);
   if (slot >= 0) {
     const uint16_t copied = len > SNAP_LEN ? SNAP_LEN : len;
     g_ring_info[slot] = {pkt->rx_ctrl.timestamp, t0, static_cast<int8_t>(pkt->rx_ctrl.rssi), copied};
     store_frame_words(g_ring[slot], pl, copied);
     awdl_ring_commit(&g_ring_cur);
     if (const TaskHandle_t task = g_proc_task.load()) xTaskNotifyGive(task);
-  } else if (is_data && is_unicast) {
+  } else if (addressed_data) {
     g_diag.ring_unicast_drop++;
   }
   uint32_t dt = (uint32_t)(esp_timer_get_time() - t0);
@@ -837,12 +839,11 @@ static portMUX_TYPE g_link_mux = portMUX_INITIALIZER_UNLOCKED;
 static struct AwdlLinkPeer {
   uint8_t ip[16];
   struct eth_addr mac;
-  uint32_t seen_ms;
+  int64_t seen_us;
   bool used;
 } g_link_peers[8];
 
-static void remember_link_peer(const uint8_t *ip, const uint8_t *mac) {
-  const uint32_t now = millis();
+static void remember_link_peer(const uint8_t *ip, const uint8_t *mac, int64_t received_us) {
   taskENTER_CRITICAL(&g_link_mux);
   auto *slot = &g_link_peers[0];
   for (auto &peer : g_link_peers) {
@@ -850,11 +851,11 @@ static void remember_link_peer(const uint8_t *ip, const uint8_t *mac) {
       slot = &peer;
       break;
     }
-    if (!peer.used || (slot->used && now - peer.seen_ms > now - slot->seen_ms)) slot = &peer;
+    if (!peer.used || (slot->used && peer.seen_us < slot->seen_us)) slot = &peer;
   }
   memcpy(slot->ip, ip, sizeof slot->ip);
   memcpy(slot->mac.addr, mac, sizeof slot->mac.addr);
-  slot->seen_ms = now;
+  slot->seen_us = received_us;
   slot->used = true;
   taskEXIT_CRITICAL(&g_link_mux);
 }
@@ -897,7 +898,7 @@ int awdl_netif_index(void) {
 }
 
 
-static void handle_data(const uint8_t *pl, uint16_t len) {
+static void handle_data(const uint8_t *pl, uint16_t len, int64_t received_us) {
   if (!(pl[4] & 0x01)) g_diag.data_ucast++;   // unicast dst = a real point-to-point transfer on ch6
   if (memcmp(&pl[4], g_awdl_mac, 6) == 0) g_diag.to_us++;
   int p = -1;
@@ -943,7 +944,7 @@ static void handle_data(const uint8_t *pl, uint16_t len) {
     // sequence number correctly, so passing duplicates is safe.
     if (for_us) {
       // Record the link address before any TCP reply can leave lwIP.
-      if (src[0] == 0xfe && (src[1] & 0xc0) == 0x80) remember_link_peer(src, &pl[10]);
+      if (src[0] == 0xfe && (src[1] & 0xc0) == 0x80) remember_link_peer(src, &pl[10], received_us);
     }
     if (g_awdl_netif && (for_us || sol_node || all_nodes)) {
       // esp_netif keeps a reference and frees it via awdl_netif_rx_free().
@@ -1063,7 +1064,7 @@ static void process_frame(const RawFrameInfo *f, const uint8_t *pl) {
 
   if ((fc & 0x0c) == 0x08) {              // data frame (plain or QoS)
     g_diag.data++;
-    { handle_data(pl, len); }
+    handle_data(pl, len, f->now_us);
   } else {                                // action frame
     g_diag.act++;
     g_ts_off32 = (uint32_t)(f->now_us - (int64_t)f->rx_ts);
@@ -1760,8 +1761,29 @@ static uint16_t unicast_ch6_mask(const uint8_t *destination) {
   return mask;
 }
 
+// A pure TCP ACK can use the end of the peer's current dwell if it has just
+// sent a packet. Waiting for the next predicted window can cost a full cycle.
+static bool can_ack_recent_peer(const uint8_t *frame, size_t frameSize, int64_t now) {
+  if (frameSize < AWDL_TX_HEADROOM + 60 || (frame[4] & 1)) return false;
+  const uint8_t *ip = frame + AWDL_TX_HEADROOM;
+  if (ip[6] != 6 || ip[53] != 0x10 || ((ip[4] << 8) | ip[5]) != (ip[52] >> 4) * 4)
+    return false;
+  constexpr int64_t RecentReceiveUs = 2500;
+  bool recent = false;
+  taskENTER_CRITICAL(&g_link_mux);
+  for (const auto &peer : g_link_peers) {
+    if (peer.used && now - peer.seen_us <= RecentReceiveUs &&
+        memcmp(peer.mac.addr, frame + 4, 6) == 0 && memcmp(peer.ip, ip + 24, 16) == 0) {
+      recent = true;
+      break;
+    }
+  }
+  taskEXIT_CRITICAL(&g_link_mux);
+  return recent;
+}
+
 static int64_t awdl_netif_flush_tx(const struct AwdlWinState &w, const struct AwdlTickOut &tick) {
-  if (!g_netif_txq || !w.have_lock) return tick.next_wake_us;
+  if (!g_netif_txq) return tick.next_wake_us;
   auto *frame = reinterpret_cast<uint8_t *>(g_netif_tx_frame);
   struct AwdlWindow meshWindow;
   awdl_window_init(&meshWindow, w.ch6_mask);
@@ -1777,24 +1799,28 @@ static int64_t awdl_netif_flush_tx(const struct AwdlWinState &w, const struct Aw
       vRingbufferReturnItem(g_netif_txq, item);
     }
 
-    const uint16_t peerMask = unicast_ch6_mask(frame + 4);
     const int64_t now = esp_timer_get_time();
-    int64_t phase;
-    if (now >= tick.next_wake_us || !awdl_win_phase(&w, &phase, now)) break;
-    const bool canDrainMesh = tick.drain_max && now < tick.drain_until_us &&
-                              awdl_window_open_at(&meshWindow, phase);
-    if (!peerMask || peerMask == w.ch6_mask) {
-      if (!canDrainMesh) break;
-    } else {
-      struct AwdlWindow peerWindow;
-      awdl_window_init(&peerWindow, peerMask);
-      const int64_t wait = awdl_window_next_at(&peerWindow, phase);
-      if (wait > 0) return std::min(tick.next_wake_us, now + wait);
-      const int64_t meshWait = awdl_window_next_at(&meshWindow, phase);
-      // Reserve the next master indication and the end of the peer's dwell.
-      if (!canDrainMesh && meshWait <= g_tick.cfg.tx_worst_us) break;
-      const int64_t endSlack = g_tick.cfg.tx_worst_us - peerWindow.guard_us;
-      if (awdl_window_remaining_at(&peerWindow, phase) <= endSlack) break;
+    if (now >= tick.next_wake_us) break;
+    const bool recentAck = can_ack_recent_peer(frame, g_netif_pending_len, now);
+    if (!recentAck) {
+      const uint16_t peerMask = unicast_ch6_mask(frame + 4);
+      int64_t phase;
+      if (!awdl_win_phase(&w, &phase, now)) break;
+      const bool canDrainMesh = tick.drain_max && now < tick.drain_until_us &&
+                                awdl_window_open_at(&meshWindow, phase);
+      if (!peerMask || peerMask == w.ch6_mask) {
+        if (!canDrainMesh) break;
+      } else {
+        struct AwdlWindow peerWindow;
+        awdl_window_init(&peerWindow, peerMask);
+        const int64_t wait = awdl_window_next_at(&peerWindow, phase);
+        if (wait > 0) return std::min(tick.next_wake_us, now + wait);
+        const int64_t meshWait = awdl_window_next_at(&meshWindow, phase);
+        // Reserve the next master indication and the end of the peer's dwell.
+        if (!canDrainMesh && meshWait <= g_tick.cfg.tx_worst_us) break;
+        const int64_t endSlack = g_tick.cfg.tx_worst_us - peerWindow.guard_us;
+        if (awdl_window_remaining_at(&peerWindow, phase) <= endSlack) break;
+      }
     }
     const size_t size = g_netif_pending_len;
     /* The return is READ, at this and every other injection site in this file. Discarding

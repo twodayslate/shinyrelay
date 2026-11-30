@@ -68,6 +68,7 @@ constexpr size_t PendingConnections = 4;
 constexpr int64_t HandshakeTimeout = 12 * Second;
 constexpr int64_t AwdlHandshakeTimeout = 20 * Second;
 constexpr int64_t RequestTimeout = 12 * Second;
+constexpr int64_t ArchiveEndWait = 6 * Second;
 constexpr int64_t UploadIdleTimeout = 2 * 60 * Second;
 constexpr int64_t UploadTimeout = 30 * 60 * Second;
 constexpr int64_t UploadCloseTimeout = 8 * Second;
@@ -360,18 +361,23 @@ struct Connection {
         return count;
     }
 
+    int waitForPlaintext(int64_t until)
+    {
+        while (active()) {
+            if (offset < pending) return 1;
+            if (esp_timer_get_time() >= until) return 0;
+            const int count = readRecord();
+            if (count > 0) return 1;
+            if (count != MBEDTLS_ERR_SSL_WANT_READ && count != MBEDTLS_ERR_SSL_WANT_WRITE)
+                return -1;
+            if (!waitForIo(count)) return -1;
+        }
+        return -1;
+    }
+
     int read(uint8_t *dst, size_t size)
     {
-        if (!active()) return -1;
-        if (pending == offset) {
-            int count;
-            do {
-                if (!active()) return -1;
-                count = readRecord();
-                if (!waitForIo(count)) return -1;
-            } while (count == MBEDTLS_ERR_SSL_WANT_READ || count == MBEDTLS_ERR_SSL_WANT_WRITE);
-            if (count <= 0) return -1;
-        }
+        if (waitForPlaintext(INT64_MAX) != 1) return -1;
         const size_t take = std::min(size, pending - offset);
         memcpy(dst, buffer + offset, take);
         offset += take;
@@ -515,24 +521,38 @@ struct Request {
 };
 
 struct Body {
+    static constexpr int BetweenChunks = -2;
     Connection &conn;
     bool chunked;
     uint32_t remaining;
     uint32_t consumed = 0;
     bool boundary = false;
     bool end = false;
+    const char *readStage = "data";
 
-    int read(uint8_t *dst, size_t size)
+    int read(uint8_t *dst, size_t size, bool checkForArchiveEnd = false)
     {
         if (end) return 0;
         if (!remaining) {
             if (!chunked) return 0;
             char line[128];
-            if (boundary && (!conn.line(line, sizeof line) || *line)) return -1;
+            const int64_t nextChunk = checkForArchiveEnd ? esp_timer_get_time() + ArchiveEndWait : INT64_MAX;
+            readStage = "chunk delimiter";
+            if (boundary) {
+                const int available = conn.waitForPlaintext(nextChunk);
+                if (!available) return BetweenChunks;
+                if (available < 0 || !conn.line(line, sizeof line) || *line) return -1;
+                boundary = false;
+            }
+            readStage = "chunk size";
+            const int available = conn.waitForPlaintext(nextChunk);
+            if (!available) return BetweenChunks;
+            if (available < 0) return -1;
             if (!conn.line(line, sizeof line)) return -1;
             if (char *extension = strchr(line, ';')) *extension = 0;
             if (!number(line, 16, remaining) || remaining > MaxBody - consumed) return -1;
             if (!remaining) {
+                readStage = "trailers";
                 for (unsigned i = 0; i < 16; ++i) {
                     if (!conn.line(line, sizeof line)) return -1;
                     if (!*line) { end = true; return 0; }
@@ -541,6 +561,7 @@ struct Body {
             }
             boundary = true;
         }
+        readStage = "data";
         const int count = conn.read(dst, std::min<size_t>(remaining, size));
         if (count < 0) return -1;
         remaining -= count;
@@ -581,10 +602,17 @@ struct CartridgeArchive {
     // remaining bytes from the socket, and -1 for an interrupted upload.
     int receive(Body &body)
     {
+        uint32_t checkedAt = 0;
         while (size < ArchiveCapacity) {
             uint32_t used = 0;
             while (used < ScratchRow) {
-                const int count = body.read(row + used, ScratchRow - used);
+                const int count = body.read(row + used, ScratchRow - used, body.consumed != checkedAt);
+                if (count == Body::BetweenChunks) {
+                    checkedAt = body.consumed;
+                    const int complete = checkArchiveEnd(used);
+                    if (complete) return complete;
+                    continue;
+                }
                 if (count < 0) return -1;
                 if (!count) break;
                 used += count;
@@ -599,6 +627,41 @@ struct CartridgeArchive {
             if (used < ScratchRow) return size ? 1 : -1;
         }
         return !body.chunked && !body.remaining ? 1 : 0;
+    }
+
+    int checkArchiveEnd(uint32_t used)
+    {
+        // Some Finder sends leave the terminating HTTP chunk pending. Accept
+        // the end of the archive only after checking every record, its checksum,
+        // and the CPIO trailer. An incomplete archive can keep receiving.
+        const uint32_t candidateChecksum = used ? cf_crc32(checksum, row, used) : checksum;
+        if (used) {
+            memset(row + used, 0, ScratchRow - used);
+            if (CfRc_ScratchWriteKib(size, row)) return -1;
+        }
+        CartridgeArchive candidate{row, size + used, candidateChecksum};
+        const AirDropArchiveIO probe{
+            &candidate,
+            [](void *context, uint8_t *data, size_t len) {
+                return stop ? -1 : static_cast<CartridgeArchive *>(context)->read(data, len);
+            },
+            [](void *, uint32_t, const char *) { return true; },
+            [](void *, const uint8_t *, size_t) { return !stop; },
+            [](void *, uint32_t offset, uint8_t *data) {
+                return CfRc_PsramRead(CF_RC_SCRATCH_BASE + ArchiveCapacity + offset, data, CF_INFL_STREAM_SEGMENT);
+            },
+            [](void *, uint32_t offset, const uint8_t *data) {
+                return CfRc_ScratchWriteKib(ArchiveCapacity + offset, data);
+            },
+        };
+        if (AirDropReadArchive(probe, CF_RC_ROM_MAX) == AirDropArchiveResult::Ok) {
+            size = candidate.size;
+            checksum = candidateChecksum;
+            puts("airdrop: verified archive end without final HTTP chunk");
+            return 1;
+        }
+        if (used && CfRc_PsramRead(CF_RC_SCRATCH_BASE + size, row, used)) return -1;
+        return 0;
     }
 
     int read(uint8_t *dst, size_t len)
@@ -953,8 +1016,9 @@ struct Receiver {
                     const bool noMemory = conn.readError == MBEDTLS_ERR_SSL_ALLOC_FAILED;
                     receiveError = timedOut ? "ROM UPLOAD TIMED OUT" : noMemory ? "RECEIVER OUT OF MEMORY" :
                                    conn.readError ? "SENDER CONNECTION LOST" : "COULD NOT STAGE UPLOAD";
-                    printf("airdrop: could not stage upload after %lu bytes (TLS %d)\n",
-                           static_cast<unsigned long>(body.consumed), conn.readError);
+                    printf("airdrop: could not stage upload after %lu bytes (HTTP %s, %lu remaining, TLS %d)\n",
+                           static_cast<unsigned long>(body.consumed), body.readStage,
+                           static_cast<unsigned long>(body.remaining), conn.readError);
                     conn.finishUpload(timedOut ? "408 Request Timeout" : noMemory ? "503 Service Unavailable" :
                                       "422 Unprocessable Content");
                     return false;

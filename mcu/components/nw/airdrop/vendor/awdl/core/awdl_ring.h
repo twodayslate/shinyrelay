@@ -92,10 +92,15 @@ static inline void awdl_ring_init(struct AwdlRing *r, uint32_t slots) {
  * above it, and a compiler may not introduce a speculative store to an object another
  * thread can observe. The release side of the pair, in commit(), is where the ordering
  * actually has to be stated. */
-static inline int awdl_ring_reserve(struct AwdlRing *r) {
+static inline int awdl_ring_reserve_for(struct AwdlRing *r, uint32_t reserved) {
   uint32_t h = r->head;
-  if (((h + 1) & r->mask) == r->tail) { r->drops++; return -1; }
+  uint32_t used = (h - r->tail) & r->mask;
+  if (used + reserved >= r->mask) { r->drops++; return -1; }
   return (int)h;
+}
+
+static inline int awdl_ring_reserve(struct AwdlRing *r) {
+  return awdl_ring_reserve_for(r, 0);
 }
 
 /* Publish the reserved slot. Call this AFTER the slot is completely filled. */
