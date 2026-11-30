@@ -983,7 +983,7 @@ struct Receiver {
         std::optional<Connection> connection;
         sockaddr_in6 peer{};
         int64_t accepted = 0;
-        int64_t lastRead = 0;
+        int64_t lastProgress = 0;
         int64_t handshakeStart = 0;
         int result = MBEDTLS_ERR_SSL_WANT_READ;
         bool tlsReady = false;
@@ -1041,7 +1041,6 @@ struct Receiver {
             }
             const bool hasInput = connection && FD_ISSET(connection->fd, &readable);
             const bool hasIo = connection && (hasInput || FD_ISSET(connection->fd, &writable));
-            if (hasInput) lastRead = now;
             if (connection && tlsReady && (hasIo || connection->offset < connection->pending ||
                                            mbedtls_ssl_check_pending(&connection->ssl))) {
                 // Keep other TCP candidates until Finder uses the negotiated connection.
@@ -1049,6 +1048,7 @@ struct Receiver {
                 const bool requestBuffered = connection->offset < connection->pending;
                 // Let handle reserve the record buffer before an approved upload reads.
                 result = requestBuffered || fromApprovedPeer(peer) ? 1 : connection->readRecord();
+                lastProgress = esp_timer_get_time();
                 if (result > 0) {
                     for (auto &entry : pending) entry.closeSocket();
                     result = 0;
@@ -1058,18 +1058,22 @@ struct Receiver {
                     connection.reset();
                     awaitingUpload = false;
                 }
+            } else if (hasIo && !tlsReady) {
+                result = connection->handshake();
+                lastProgress = esp_timer_get_time();
             } else if (candidate && (!connection || awaitingUpload ||
-                                     ((tlsReady || candidate->accepted > accepted) && now - lastRead >= HandshakeIdle))) {
+                                     ((tlsReady || candidate->accepted > accepted) && now - lastProgress >= HandshakeIdle))) {
                 awaitingUpload = false;
                 tlsReady = false;
                 connection.emplace(candidate->fd, std::min(until, now + HandshakeTimeout));
                 candidate->fd = -1;
                 peer = candidate->peer;
                 accepted = candidate->accepted;
-                lastRead = handshakeStart = now;
+                handshakeStart = now;
                 result = connection->start(server);
-            } else if (hasIo && !tlsReady) {
-                result = connection->handshake();
+                // Cryptography can consume much of an AWDL cycle. Start the
+                // socket idle timer after mbedTLS yields for network I/O.
+                lastProgress = esp_timer_get_time();
             }
             if (connection && !tlsReady && result == 0) {
                 tlsReady = true;

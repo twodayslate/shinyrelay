@@ -76,8 +76,7 @@ struct AwdlMifParams {
      sender should say. The firmware never transmits in that state -- TX is gated on
      having an elected master -- but the builder does not assume its caller's gate. */
   bool     have_window;
-  uint32_t rx_now_us;            /* now, in the RX timestamp timebase */
-  uint32_t phase_us;             /* the window phase in that same timebase */
+  uint32_t position_us;          /* position in the availability-window cycle */
   uint16_t cur_aw_seq;
 };
 
@@ -106,7 +105,7 @@ static size_t awdl_build_mif(uint8_t *b, size_t cap, const struct AwdlMifParams 
   // ---- sync_params (type 4) content=73 ----
   b[p++]=0x04; b[p++]=0x49; b[p++]=0x00;
   b[p++]=0x06;                                     // next_aw_channel
-  b[p++]=0x00; b[p++]=0x00;                         // tx_down_counter (live-ish)
+  b[p++]=0x00; b[p++]=0x00;                         // tx_down_counter (live @sync_off+4)
   b[p++]=0x06;                                     // master_channel
   b[p++]=0x00;                                     // guard_time
   b[p++]=0x10; b[p++]=0x00;                         // aw_period=16
@@ -246,11 +245,11 @@ static size_t awdl_build_mif(uint8_t *b, size_t cap, const struct AwdlMifParams 
 
   // ---- live timing overwrite (offsets relative to the sync TLV) ----
   if (m->have_window) {
-    uint32_t rx_now = m->rx_now_us;
-    int64_t position = (((int64_t)rx_now - (int64_t)m->phase_us) % AWC_US + AWC_US) % AWC_US;
-    int64_t rem_us = AW_US - (position % AW_US);
-    uint16_t rem_tu = (uint16_t)(rem_us / TU_US);
-    if (rem_tu > 16) rem_tu = 16;
+    const uint16_t slot_tu = (uint16_t)(AWDL_SLOT_US / TU_US);
+    const uint16_t elapsed_tu = (uint16_t)((m->position_us % AWDL_SLOT_US) / TU_US);
+    const uint16_t down_tu = slot_tu - elapsed_tu;
+    const uint16_t rem_tu = elapsed_tu < TU_PER_AW ? (uint16_t)(TU_PER_AW - elapsed_tu) : 0;
+    b[sync_off+4] = down_tu & 0xff;        b[sync_off+5] = down_tu >> 8;
     b[sync_off+18] = rem_tu & 0xff;        b[sync_off+19] = (rem_tu >> 8) & 0xff;
     b[sync_off+32] = m->cur_aw_seq & 0xff;  b[sync_off+33] = (m->cur_aw_seq >> 8) & 0xff;
   }

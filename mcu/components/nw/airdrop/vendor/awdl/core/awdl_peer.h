@@ -194,6 +194,7 @@ struct AwdlPeer {
   bool     have_election;
   uint8_t  chseq[16];
   bool     have_chseq;
+  uint32_t chseq_ms;       /* last channel sequence advertised by this address */
   uint32_t last_ms;        /* millis() of the last frame from this master */
   uint32_t gap_max, gap_sum, gap_n;   /* inter-announcement interval: the election's
                                          consensus signal */
@@ -207,18 +208,14 @@ static void awdl_peer_table_init(struct AwdlPeerTable *t) {
   for (int i = 0; i < AWDL_PEERS; i++) t->row[i].used = false;
 }
 
-/* Find this master's row, or NULL. Separate from awdl_peer_row() because the callers on
-   the transmit side -- the ones asking which slots this master's channel sequence puts on
-   ch6 -- must not create a row as a side effect of asking. They run inside a critical
-   section against the sniffer callback, and allocating there would mean a writer where
-   the locking assumes a reader. */
+/* Look up a peer's row without creating or evicting one. */
 static struct AwdlPeer *awdl_peer_find(struct AwdlPeerTable *t, const uint8_t *addr) {
   for (int i = 0; i < AWDL_PEERS; i++)
     if (t->row[i].used && memcmp(t->row[i].addr, addr, 6) == 0) return &t->row[i];
   return 0;
 }
 
-/* Find this master's row, or take one for it. A free slot first, else the stalest.
+/* Find a peer's row, or take one for it. A free slot first, else the stalest.
  *
  * ⚠️ The staleness comparison is awdl_lru_staler(), shared with the two other MAC-keyed
  * tables, and it is wrap-naive: see the warning in awdl_lru.h. tools/test-peer.sh pins
@@ -230,7 +227,10 @@ static struct AwdlPeer *awdl_peer_row(struct AwdlPeerTable *t, const uint8_t *ad
   for (int i = 0; i < AWDL_PEERS; i++) {
     if (t->row[i].used) {
       if (memcmp(t->row[i].addr, addr, 6) == 0) return &t->row[i];
-      if (awdl_lru_staler(t->row[i].last_ms, oldest)) { oldest = t->row[i].last_ms; stalest = i; }
+      const struct AwdlPeer *peer = &t->row[i];
+      uint32_t seen = peer->last_ms;
+      if (peer->have_chseq && awdl_lru_staler(seen, peer->chseq_ms)) seen = peer->chseq_ms;
+      if (awdl_lru_staler(seen, oldest)) { oldest = seen; stalest = i; }
     } else if (free_i < 0) {
       free_i = i;
     }

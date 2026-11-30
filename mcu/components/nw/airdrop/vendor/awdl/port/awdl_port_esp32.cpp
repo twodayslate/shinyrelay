@@ -29,6 +29,7 @@
  * thing, which is why this file opens with forward declarations that look redundant and
  * are not: without them, six calls and one function-pointer reference do not compile.
  */
+#include <algorithm>
 #include <atomic>
 #include <string.h>
 #include <stdio.h>
@@ -46,6 +47,8 @@
 #include "../core/awdl_peertab.h"
 #include "esp_netif_net_stack.h"
 #include "lwip/netif.h"
+#include "lwip/ethip6.h"
+#include "netif/ethernet.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -105,7 +108,7 @@ static int      ch6_slot_of(const uint8_t *addr);
 static bool     in_ch6_window_now(void);
 static void      ignore_state(esp_err_t e);
 static esp_err_t wifi_probe_init(void);
-static void      awdl_netif_flush_tx(int budget, int64_t deadline_us);
+static int64_t   awdl_netif_flush_tx(const struct AwdlWinState &w, const struct AwdlTickOut &tick);
 static esp_err_t awdl_netif_init(void);
 static void     awdl_cadence_task_fn(void *);
 static void     proc_task(void *);
@@ -113,7 +116,7 @@ static bool     g_proc_started;
 static bool     g_radio_claimed;
 static uint8_t  g_previous_ap_mac[6];
 static wifi_mode_t g_previous_mode;
-static bool     awdl_win_phase(const struct AwdlWinState *w, int64_t *out);
+static bool     awdl_win_phase(const struct AwdlWinState *w, int64_t *out, int64_t now);
 /* The RX tap's state. Defined with the rest of the seam near the bottom; declared here
    because handle_data reads it a thousand lines earlier. */
 /* True only while a callback the port itself invoked is running -- the RX tap, or the
@@ -808,6 +811,7 @@ static void handle_chanseq(const uint8_t *src, const struct AwdlTlv *t) {
   struct AwdlPeer *m = master_row(src);
   memcpy(m->chseq, cs.slot, 16);
   m->have_chseq = true;
+  m->chseq_ms = millis();
   taskEXIT_CRITICAL(&g_mux);
 }
 
@@ -821,109 +825,65 @@ static bool contains_airdrop(const uint8_t *p, int n) {
   return mem_contains(p, n, "_airdrop", 8);
 }
 
-// ICMPv6 checksum over the IPv6 pseudo-header (next-header = 58).
-static uint16_t icmp6_checksum(const uint8_t *src, const uint8_t *dst,
-                               const uint8_t *d, int len) {
-  uint32_t s = 0;
-  for (int i = 0; i < 16; i += 2) s += (src[i] << 8) | src[i + 1];
-  for (int i = 0; i < 16; i += 2) s += (dst[i] << 8) | dst[i + 1];
-  s += (uint32_t)len; s += 58;
-  for (int i = 0; i + 1 < len; i += 2) s += (d[i] << 8) | d[i + 1];
-  if (len & 1) s += d[len - 1] << 8;
-  while (s >> 16) s = (s & 0xffff) + (s >> 16);
-  uint16_t c = ~s; return c ? c : 0xffff;
-}
+// Use the addresses from unicast AWDL frames for peers whose link-local
+// address does not encode their radio MAC. These entries are private to AWDL.
+static portMUX_TYPE g_link_mux = portMUX_INITIALIZER_UNLOCKED;
+static struct AwdlLinkPeer {
+  uint8_t ip[16];
+  struct eth_addr mac;
+  uint32_t seen_ms;
+  bool used;
+} g_link_peers[8];
 
-// Seed lwIP's ND6 neighbor cache for an AWDL peer WITHOUT real NDP. We synthesize
-// a Neighbor Solicitation *from* the peer (with a Source-Link-Layer-Address option
-// = peer MAC, target = our fe80) and feed it up the stack; RFC 4861 makes lwIP
-// create/update the peer's neighbor entry (STALE) from the SLLAO. AWDL never does
-// NDP (fe80 <-> MAC is deterministic EUI-64), so without this our replies point at
-// an unresolvable neighbor and the ND6 retransmit/queue churn reboots us on the
-// first inbound unicast. This is the "add discovered AWDL peer to the neighbor
-// table" step that Apple's stack and OWL perform.
-static void seed_neighbor(const uint8_t *peer_mac, const uint8_t *peer_ll) {
-  if (!g_awdl_netif) return;
-  uint8_t *f = (uint8_t *)malloc(14 + 40 + 32);   // esp_netif refs+frees via eb
-  if (!f) return;
-  uint8_t *p = f;
-  memcpy(p, g_awdl_mac, 6); p += 6;         // eth dst = us
-  memcpy(p, peer_mac, 6);   p += 6;         // eth src = peer
-  *p++ = 0x86; *p++ = 0xdd;
-  *p++ = 0x60; *p++ = 0; *p++ = 0; *p++ = 0; // IPv6
-  *p++ = 0; *p++ = 32;                       // payload length = 32
-  *p++ = 58; *p++ = 255;                     // next=ICMPv6, hop limit 255
-  memcpy(p, peer_ll, 16); p += 16;          // src = peer fe80
-  memcpy(p, g_ll, 16);    p += 16;          // dst = our fe80
-  uint8_t *icmp = p;
-  *p++ = 135; *p++ = 0;                      // NS, code 0
-  *p++ = 0; *p++ = 0;                        // checksum (filled below)
-  *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0;    // reserved
-  memcpy(p, g_ll, 16); p += 16;             // target = our fe80
-  *p++ = 1; *p++ = 1;                        // opt: SLLAO, length 1 (8 bytes)
-  memcpy(p, peer_mac, 6); p += 6;           // peer MAC
-  uint16_t ck = icmp6_checksum(peer_ll, g_ll, icmp, 32);
-  icmp[2] = ck >> 8; icmp[3] = ck & 0xff;
-  esp_netif_receive(g_awdl_netif, f, (int)(p - f), f);   // eb=f -> rx_free frees it
-}
-
-// Keep each peer's ND6 entry FRESH (not just seed once). lwIP's neighbor cache is
-// tiny (LWIP_ND6_NUM_NEIGHBORS ~3) so with several AWDL peers around, a peer we
-// seeded gets evicted; once gone, lwIP falls back to real NDP (NS) to reply, which
-// AWDL never answers -> our SYN-ACK/replies stall (observed on Device 2 as our NS
-// storm + no SYN-ACK). So re-seed a peer whenever we hear from it and >500ms have
-// passed, and evict round-robin when the small cache is full.
-static uint8_t  g_seeded[8][6];
-static uint32_t g_seed_ms[8];
-static int      g_nseeded = 0;
-//
-// LOCKED, and that became necessary rather than tidy when awdl_seed_peer() gave this a
-// SECOND caller. With only the frame task calling it, `g_nseeded++` was safe by having
-// one writer; with loopTask seeding a send target too, two tasks can both read
-// g_nseeded == 7, both increment, and the second one writes g_seeded[8] -- one row past
-// a 8-row array. g_mux is the right lock: it is documented core-1-only, and proc_task
-// and loopTask are both on core 1.
-//
-// seed_neighbor() stays OUTSIDE the critical section. It mallocs and calls
-// esp_netif_receive(); doing either inside portENTER_CRITICAL is its own bug.
-static void seed_refresh(const uint8_t *peer_mac, const uint8_t *peer_ll) {
-  uint32_t now = millis();
-  bool doit = false;
-  portENTER_CRITICAL(&g_mux);
-  int i = 0;
-  for (; i < g_nseeded; i++) if (memcmp(g_seeded[i], peer_mac, 6) == 0) break;
-  if (i < g_nseeded) {
-    if ((uint32_t)(now - g_seed_ms[i]) >= 500) { g_seed_ms[i] = now; doit = true; }
-  } else {
-    int idx = (g_nseeded < 8) ? g_nseeded++ : (int)(now % 8);   // evict pseudo-randomly when full
-    memcpy(g_seeded[idx], peer_mac, 6); g_seed_ms[idx] = now;
-    doit = true;
+static void remember_link_peer(const uint8_t *ip, const uint8_t *mac) {
+  const uint32_t now = millis();
+  taskENTER_CRITICAL(&g_link_mux);
+  auto *slot = &g_link_peers[0];
+  for (auto &peer : g_link_peers) {
+    if (peer.used && memcmp(peer.ip, ip, sizeof peer.ip) == 0) {
+      slot = &peer;
+      break;
+    }
+    if (!peer.used || (slot->used && now - peer.seen_ms > now - slot->seen_ms)) slot = &peer;
   }
-  portEXIT_CRITICAL(&g_mux);
-  if (doit) seed_neighbor(peer_mac, peer_ll);
+  memcpy(slot->ip, ip, sizeof slot->ip);
+  memcpy(slot->mac.addr, mac, sizeof slot->mac.addr);
+  slot->seen_ms = now;
+  slot->used = true;
+  taskEXIT_CRITICAL(&g_link_mux);
 }
 
+static err_t awdl_output_ip6(struct netif *netif, struct pbuf *packet, const ip6_addr_t *ip) {
+  if (!ip6_addr_islinklocal(ip)) return ethip6_output(netif, packet, ip);
+  const auto *bytes = reinterpret_cast<const uint8_t *>(ip->addr);
+  struct eth_addr target;
+  bool known = false;
+  taskENTER_CRITICAL(&g_link_mux);
+  for (const auto &peer : g_link_peers) {
+    if (peer.used && memcmp(peer.ip, bytes, sizeof peer.ip) == 0) {
+      target = peer.mac;
+      known = true;
+      break;
+    }
+  }
+  taskEXIT_CRITICAL(&g_link_mux);
+  if (!known) {
+    if (bytes[11] != 0xff || bytes[12] != 0xfe)
+      return ethip6_output(netif, packet, ip);
+    // A newly discovered AWDL peer can be reached by its modified EUI-64
+    // address before it sends its first packet.
+    target = {{uint8_t(bytes[8] ^ 2), bytes[9], bytes[10], bytes[13], bytes[14], bytes[15]}};
+  }
+  return ethernet_output(netif, packet, reinterpret_cast<const struct eth_addr *>(netif->hwaddr),
+                         &target, ETHTYPE_IPV6);
+}
 
-// --- reaching a peer we have only HEARD --------------------------------------------
-//
-// The receive path seeds a peer at the moment it addresses US (the for_us branch in
-// handle_data). That is everything a receiver needs and nothing a sender can use: an
-// outbound target has never sent us a unicast frame, so ND6 holds nothing for it, lwIP
-// falls back to real NDP, and AWDL never answers an NS. The connect stalls behind an
-// unresolvable neighbour -- the exact failure seed_neighbor() was written to prevent,
-// arrived at from the other direction.
 void awdl_ll_of_mac(const uint8_t mac[6], uint8_t out_ll[16]) {
   memset(out_ll, 0, 16);
   out_ll[0] = 0xfe; out_ll[1] = 0x80;
   out_ll[8]  = mac[0] ^ 0x02; out_ll[9] = mac[1]; out_ll[10] = mac[2];
   out_ll[11] = 0xff; out_ll[12] = 0xfe;
   out_ll[13] = mac[3]; out_ll[14] = mac[4]; out_ll[15] = mac[5];
-}
-
-void awdl_seed_peer(const uint8_t mac[6]) {
-  uint8_t ll[16];
-  awdl_ll_of_mac(mac, ll);
-  seed_refresh(mac, ll);
 }
 
 int awdl_netif_index(void) {
@@ -972,9 +932,8 @@ static void handle_data(const uint8_t *pl, uint16_t len) {
     // readable (observed: rdbl=0 with ClientHellos present). lwIP's TCP de-dups by
     // sequence number correctly, so passing duplicates is safe.
     if (for_us) {
-      // Seed ND6 with this peer (deterministic fe80<->MAC) BEFORE lwIP replies,
-      // so it never enters unresolvable-neighbor NDP churn.
-      if (src[0] == 0xfe && src[1] == 0x80) seed_refresh(&pl[10], src);
+      // Record the link address before any TCP reply can leave lwIP.
+      if (src[0] == 0xfe && (src[1] & 0xc0) == 0x80) remember_link_peer(src, &pl[10]);
     }
     if (g_awdl_netif && (for_us || sol_node || all_nodes)) {
       // 1500 on RECEIVE, while transmit is capped at AWDL_NETIF_MTU (1280). The
@@ -1293,7 +1252,7 @@ static Selection awdl_elect_and_publish() {
   // Gap is a stable, physically meaningful quantity: the master everyone announces
   // is the master everyone is synced to.
   Selection s; s.idx = -1; s.mean = 0; s.stdev = 0; s.metric = 0; s.count = 0;
-  s.wander = 0; s.resid_rms = 0; s.drift_ppm = 0; s.pll_n = 0; s.cur_aw_seq = 0;
+  s.wander = 0; s.resid_rms = 0; s.drift_ppm = 0; s.pll_n = 0; s.aw_seq = 0; s.aw_rx_us = 0;
   s.master_counter = 0; s.have_election = false;
   memset(s.addr, 0, 6);
   // The choice itself lives in awdl_elect.h as a pure function over a candidate
@@ -1369,7 +1328,8 @@ static Selection awdl_elect_and_publish() {
     predicted = fmod(predicted, (double)AWC_US);
     if (predicted < 0) predicted += AWC_US;
     s.mean = (float)predicted;
-    s.cur_aw_seq = (uint16_t)(aw_base + (uint32_t)(rx_now - aw_ts) / (uint32_t)AW_US);
+    s.aw_seq = aw_base;
+    s.aw_rx_us = aw_ts;
     // TX gating: prefer the MEASURED window; fall back to chanseq until the
     // histogram is confident (and keep both for the MASK cross-check line).
     int mpk = -1;
@@ -1399,7 +1359,7 @@ static Selection awdl_elect_and_publish() {
     // stays shut for the entire life of the boot, and it builds clean and passes all
     // thirteen host suites while the badge transmits nothing at all.
     nw.phase = phase; nw.freq = freq; nw.tlast = tlast;
-    nw.have_lock = true;
+    nw.have_lock = pn != 0;
     nw.meas_mask = mask_meas; nw.chanseq_mask = mask_chanseq;   // published together
     if (mask_chanseq) { nw.ch6_mask = mask_chanseq; nw.ch6_slot = (int8_t)ch6_slot_of(addr[chosen]); }
     else                { nw.ch6_mask = mask_meas;    nw.ch6_slot = (int8_t)mpk; }
@@ -1484,14 +1444,9 @@ static uint16_t ch6_mask_of(const uint8_t *addr) {
 // and counter, the window phase -- is passed in here, so the bytes can be exercised on
 // a host against golden vectors (tools/test-frame.sh) instead of only on the device.
 //
-// ONE clock read, at the top, for phy_tx and for the live remaining_aw_length both.
-// Reading it a second time at the bottom would put the whole frame build between the two
-// samples; remaining_aw_length is quantised to TU_US = 1024us, so the difference cannot
-// change the emitted value except exactly on a boundary -- and a capture showed
-// that most real senders leave this field at 0 anyway and that our own phase estimator
-// does not read it.
+// Sample timing at transmission so the countdown and AW sequence describe the same slot.
 static size_t build_mif(uint8_t *b, const uint8_t *src, const uint8_t *master,
-                        const Selection &s) {
+                        const Selection &s, const struct AwdlWinState &w) {
   const int64_t t = esp_timer_get_time();
   struct AwdlMifParams m;
   memset(&m, 0, sizeof m);
@@ -1502,17 +1457,24 @@ static size_t build_mif(uint8_t *b, const uint8_t *src, const uint8_t *master,
   m.tsf_us         = (uint32_t)t;
   m.metric         = s.metric;
   m.master_counter = s.master_counter;
-  m.have_window    = (s.idx >= 0);
-  m.rx_now_us      = (uint32_t)(t - g_ts_off32);
-  m.phase_us       = (uint32_t)s.mean;     // s.mean is wrapped into [0, AWC_US) and
-                                           // AWC_US < 2^24, so float -> uint32 is exact
-  m.cur_aw_seq     = s.cur_aw_seq;
+  const uint32_t rxNow = (uint32_t)(t - g_ts_off32);
+  int64_t position;
+  m.have_window = awdl_win_phase(&w, &position, t);
+  if (m.have_window) {
+    m.position_us = (uint32_t)position;
+    const uint16_t estimate = (uint16_t)(s.aw_seq + (rxNow - s.aw_rx_us) / (uint32_t)AW_US);
+    const int gridAw = (int)(position / AW_US);
+    // Preserve the master's cycle count while using the shared clock for the slot index.
+    int correction = (gridAw + AW_PER_AWC - (estimate % AW_PER_AWC)) % AW_PER_AWC;
+    if (correction >= AW_PER_AWC / 2) correction -= AW_PER_AWC;
+    m.cur_aw_seq = (uint16_t)(estimate + correction);
+  }
   return awdl_build_mif(b, AWDL_MIF_MAX, &m);
 }
 
 // Send a full MIF (subtype 3). This is the peering-critical frame: it is what
 // makes the phone set sent_mif and read our version/devclass + data-path-state.
-static void send_mif(const Selection &s) {
+static void send_mif(const Selection &s, const struct AwdlWinState &w) {
   static uint8_t buf[AWDL_MIF_MAX];   // the builder refuses anything smaller
   // Precondition, enforced rather than assumed: there IS an elected master. The only call
   // site, in awdl_cadence_pass(), is gated on s.idx >= 0, and there is deliberately no
@@ -1527,7 +1489,7 @@ static void send_mif(const Selection &s) {
   if (s.idx < 0) { g_diag.mif_noidx++; return; }
   uint8_t master[6];
   memcpy(master, s.addr, 6);
-  size_t n = build_mif(buf, g_awdl_mac, master, s);
+  size_t n = build_mif(buf, g_awdl_mac, master, s, w);
   // Self-measure the AWC phase at the instant we hand the frame to the radio, so we can
   // see (without a sniffer) which slot our TX actually lands in and whether the
   // end-of-window guard band is really keeping frames out of slot 9.
@@ -1713,6 +1675,7 @@ static RingbufHandle_t g_netif_txq = nullptr;
 static StaticRingbuffer_t g_netif_txq_control;
 static uint8_t *g_netif_txq_storage = nullptr;
 static uint32_t g_netif_tx_frame[(AWDL_NETIF_MTU + AWDL_TX_HEADROOM + 3) / 4];
+static size_t g_netif_pending_len; // One head packet held by the cadence task.
 
 /* ESP-IDF 5.3 has no public raw TX-completion callback. Keep the
  * same scheduled transmit path and let TCP retransmit missed segments. */
@@ -1779,40 +1742,58 @@ static esp_err_t awdl_netif_transmit(void *h, void *buffer, size_t len) {
   return ESP_OK;
 }
 
-// Drain the netif TX queue onto the air while we're inside the ch6 window.
-// `deadline_us` is absolute and is re-tested BEFORE every frame, not once at entry. The
-// budget alone is not a limit: a tick that tests room for ONE worst-case injection and
-// then grants sixteen has granted 53.7 ms at the measured p90 cost of 3,354 us, against a
-// 52,536 us run -- one admission would consume the whole window, in the middle of the
-// transfer that made the queue deep in the first place. The pass-start clock cannot be
-// trusted either, because the MIF and any announcement riding it have already spent part
-// of the window before the drain begins.
-static void awdl_netif_flush_tx(int budget, int64_t deadline_us) {
-  if (!g_netif_txq || budget <= 0) return;
-  // Window-gated, and it stays that way -- this was A/B'd on hardware three ways
-  // with ping6 over awdl0 (25 probes per run) plus the TLS handshake time:
-  //   window-gated only : 0.0% loss, RTT min 11.4 / avg 488.5 / max 968.4 ms, hs 1042-1069ms
-  //   immediate only    : 8.0% loss, RTT min  6.6 / avg 430.0 / max 942.7 ms, hs 2133ms,
-  //                       and TLS handshake failures rose from 1/190s to 4/30s
-  //   both copies       : 4.0% loss, RTT min  8.5 / avg 444.5 / max 952.7 ms, hs 1042ms
-  // Sending early does NOT speed anything up, which is the useful finding: the peer
-  // really is not listening outside its ch6 dwell, so an early copy is simply thrown
-  // away, and the handshake time is unmoved. Gating is correct.
-  //
-  // Where the ~500ms per leg actually goes: the RTT distribution stayed uniform over
-  // 0..1048ms in every variant, including the one where our side answered instantly.
-  // macOS queues its OWN awdl0 transmissions for its next window too, so half the
-  // round trip belongs to the peer's scheduler. The lever that WOULD help is ch6
-  // densification (the mesh was observed going from 1/16 to 5/16 ch6 slots under
-  // traffic), and that is the peer's decision, not ours.
-  while (budget-- > 0 && esp_timer_get_time() < deadline_us && in_ch6_window_now()) {
-    size_t size;
-    void *item = xRingbufferReceive(g_netif_txq, &size, 0);
-    if (!item) break;
-    // The queue may be in IRAM. Copy aligned words into byte-accessible DRAM for the radio.
-    const auto *words = static_cast<const volatile uint32_t *>(item);
-    for (size_t i = 0; i < (size + 3) / 4; ++i) g_netif_tx_frame[i] = words[i];
-    auto *frame = reinterpret_cast<uint8_t *>(g_netif_tx_frame);
+// The elected master supplies the clock. A unicast destination's own
+// channel sequence determines when it can receive a packet on channel 6.
+static uint16_t unicast_ch6_mask(const uint8_t *destination) {
+  if (destination[0] & 1) return 0;
+  constexpr uint32_t ChannelSequenceMaxAgeMs = 3000;
+  const uint32_t now = millis();
+  uint16_t mask = 0;
+  taskENTER_CRITICAL(&g_mux);
+  const auto *peer = awdl_peer_find(&g_peers, destination);
+  if (peer && peer->have_chseq && now - peer->chseq_ms < ChannelSequenceMaxAgeMs)
+    mask = awdl_chanseq_mask_of(peer->chseq, PROBE_CHANNEL);
+  taskEXIT_CRITICAL(&g_mux);
+  return mask;
+}
+
+static int64_t awdl_netif_flush_tx(const struct AwdlWinState &w, const struct AwdlTickOut &tick) {
+  if (!g_netif_txq || !w.have_lock) return tick.next_wake_us;
+  auto *frame = reinterpret_cast<uint8_t *>(g_netif_tx_frame);
+  struct AwdlWindow meshWindow;
+  awdl_window_init(&meshWindow, w.ch6_mask);
+  for (int budget = g_tick.cfg.drain_budget; budget > 0; --budget) {
+    if (!g_netif_pending_len) {
+      size_t size;
+      void *item = xRingbufferReceive(g_netif_txq, &size, 0);
+      if (!item) break;
+      // The ring can live in IRAM, so copy aligned words before reading the header.
+      const auto *words = static_cast<const volatile uint32_t *>(item);
+      for (size_t i = 0; i < (size + 3) / 4; ++i) g_netif_tx_frame[i] = words[i];
+      g_netif_pending_len = size;
+      vRingbufferReturnItem(g_netif_txq, item);
+    }
+
+    const uint16_t peerMask = unicast_ch6_mask(frame + 4);
+    const int64_t now = esp_timer_get_time();
+    int64_t phase;
+    if (now >= tick.next_wake_us || !awdl_win_phase(&w, &phase, now)) break;
+    const bool canDrainMesh = tick.drain_max && now < tick.drain_until_us &&
+                              awdl_window_open_at(&meshWindow, phase);
+    if (!peerMask || peerMask == w.ch6_mask) {
+      if (!canDrainMesh) break;
+    } else {
+      struct AwdlWindow peerWindow;
+      awdl_window_init(&peerWindow, peerMask);
+      const int64_t wait = awdl_window_next_at(&peerWindow, phase);
+      if (wait > 0) return std::min(tick.next_wake_us, now + wait);
+      const int64_t meshWait = awdl_window_next_at(&meshWindow, phase);
+      // Reserve the next master indication and the end of the peer's dwell.
+      if (!canDrainMesh && meshWait <= g_tick.cfg.tx_worst_us) break;
+      const int64_t endSlack = g_tick.cfg.tx_worst_us - peerWindow.guard_us;
+      if (awdl_window_remaining_at(&peerWindow, phase) <= endSlack) break;
+    }
+    const size_t size = g_netif_pending_len;
     /* The return is READ, at this and every other injection site in this file. Discarding
        it is how a transmit path that never works keeps a counter that says it does.
        netif_tx_sent counts what the driver ACCEPTED;
@@ -1830,8 +1811,9 @@ static void awdl_netif_flush_tx(int budget, int64_t deadline_us) {
       g_diag.netif_tx_err_nh   = (size > 46) ? frame[46] : 0;
       g_diag.netif_tx_err_icmp = (size > 80 && frame[46] == 58) ? frame[80] : 0;
     }
-    vRingbufferReturnItem(g_netif_txq, item);
+    g_netif_pending_len = 0;
   }
+  return tick.next_wake_us;
 }
 
 static void awdl_netif_rx_free(void *h, void *buffer) {
@@ -1842,12 +1824,13 @@ static void awdl_netif_rx_free(void *h, void *buffer) {
 
 /* Runs on the tcpip thread via esp_netif_tcpip_exec(), which is the only context where
    touching the lwIP netif is legal here -- see the block in awdl_netif_init() for why. */
-static esp_err_t awdl_netif_set_mtu_cb(void *ctx) {
+static esp_err_t awdl_netif_configure_cb(void *ctx) {
   struct netif *ln = (struct netif *)esp_netif_get_netif_impl(g_awdl_netif);
   if (!ln) return ESP_ERR_INVALID_STATE;
   const uint16_t m = (uint16_t)(uintptr_t)ctx;
   ln->mtu = m;
 #if LWIP_IPV6
+  ln->output_ip6 = awdl_output_ip6;
   ln->mtu6 = m;                       /* the one IPv6 TCP actually reads */
   g_diag.netif_mtu_set = ln->mtu6;    /* read back, so the claim is checkable off-serial */
 #else
@@ -1939,7 +1922,7 @@ static esp_err_t awdl_netif_init(void) {
      everything else in the shared tx_err latch, which send_mif overwrites four times a
      second. If this call fails the device runs at MTU 1500 and every upload stalls, so the
      result goes somewhere nothing else can clobber, and it is stated in the boot log. */
-  { esp_err_t me = esp_netif_tcpip_exec(awdl_netif_set_mtu_cb,
+  { esp_err_t me = esp_netif_tcpip_exec(awdl_netif_configure_cb,
                                         (void *)(uintptr_t)AWDL_NETIF_MTU);
     g_diag.netif_mtu_err = (int32_t)me;
     if (me != ESP_OK) {
@@ -2062,17 +2045,17 @@ void awdl_status_read(struct AwdlStatus *out) {
 // The two readers below each take ONE consistent snapshot; reading four to six volatiles
 // independently would make each of them an opportunity to pair a new phase with an old
 // mask.
-static bool awdl_win_phase(const struct AwdlWinState *w, int64_t *out) {
+static bool awdl_win_phase(const struct AwdlWinState *w, int64_t *out, int64_t now) {
   if (!w->have_lock) return false;
   struct AwdlPll s; awdl_pll_init(&s);
   s.phase = w->phase; s.freq = w->freq; s.tlast = w->tlast;
-  *out = awdl_pll_cycle_phase(&s, (uint32_t)(esp_timer_get_time() - g_ts_off32));
+  *out = awdl_pll_cycle_phase(&s, (uint32_t)(now - g_ts_off32));
   return true;
 }
 static bool in_ch6_window_now() {
   struct AwdlWinState w; awdl_win_read(&w);
   int64_t ph;
-  if (!awdl_win_phase(&w, &ph)) return false;
+  if (!awdl_win_phase(&w, &ph, esp_timer_get_time())) return false;
   struct AwdlWindow win; awdl_window_init(&win, w.ch6_mask);
   return awdl_window_open_at(&win, ph);
 }
@@ -2088,7 +2071,7 @@ static bool in_ch6_window_now() {
 static int64_t us_until_ch6_window(void) {
   struct AwdlWinState w; awdl_win_read(&w);
   int64_t ph;
-  if (!awdl_win_phase(&w, &ph)) return -1;
+  if (!awdl_win_phase(&w, &ph, esp_timer_get_time())) return -1;
   struct AwdlWindow win; awdl_window_init(&win, w.ch6_mask);
   return awdl_window_next_at(&win, ph);
 }
@@ -2162,7 +2145,7 @@ void awdl_cadence_pass(void) {
 
   // sel is post-election, so do_mif and sel.idx >= 0 cannot disagree.
   if (out.do_mif) {
-    send_mif(sel);
+    send_mif(sel, w);
     const auto next = g_next_mif_cb.load() && in_ch6_window_now() ? g_next_mif_cb.exchange(nullptr) : nullptr;
     if (next) {
       g_in_tap = true;
@@ -2183,8 +2166,7 @@ void awdl_cadence_pass(void) {
       g_in_tap = false;
     }
   }
-  if (out.drain_max) awdl_netif_flush_tx(out.drain_max, out.drain_until_us);
-  g_cadence_wake_us = out.next_wake_us;
+  g_cadence_wake_us = awdl_netif_flush_tx(w, out);
 
   /* Seconds spent coasting or void, counted HERE rather than in a caller's once-per-second
      status line: counted there, a user who never prints one gets two accessors that are
@@ -2477,11 +2459,10 @@ esp_err_t awdl_end(void) {
   if (g_netif_txq) { vRingbufferDelete(g_netif_txq); g_netif_txq = nullptr; }
   free(g_netif_txq_storage);
   g_netif_txq_storage = nullptr;
+  g_netif_pending_len = 0;
 
-  /* 4. State a later begin() must not inherit. The rings, the window and the tick are
-   *    re-initialised by begin() itself; what it does NOT reset is the ND6 seed table,
-   *    whose entries name peers this link no longer has. */
-  g_nseeded = 0;
+  // Both the frame task and the netif are down, so no link addresses are in use.
+  memset(g_link_peers, 0, sizeof g_link_peers);
   g_awdl_stop = false;
   return ESP_OK;
 }

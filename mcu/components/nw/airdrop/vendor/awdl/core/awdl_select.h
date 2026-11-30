@@ -24,7 +24,8 @@ struct Selection {
   float    resid_rms;       // raw measurement-noise RMS (us)
   float    drift_ppm;       // estimated clock drift vs master (ppm)
   uint32_t pll_n;
-  uint16_t cur_aw_seq;      // current AW sequence number, extrapolated to now
+  uint16_t aw_seq;          // master's AW sequence number at aw_rx_us
+  uint32_t aw_rx_us;
   uint32_t master_counter;  // chosen master's root master_counter, to echo in our election TLVs
   bool     have_election;   // whether we have real election params for the chosen master
 };

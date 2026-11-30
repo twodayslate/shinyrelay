@@ -140,18 +140,6 @@ void awdl_identity(struct AwdlIdentity *out);
  * makes a peer you merely HEARD into a peer you can address. */
 void awdl_ll_of_mac(const uint8_t mac[6], uint8_t out_ll[16]);
 
-/* Put a peer into lwIP's ND6 cache so an OUTBOUND connection to it can resolve.
- *
- * The receive path seeds a peer the moment it addresses US, which is all a receiver
- * needs and nothing a sender can use: the target has never sent us a unicast frame, so
- * ND6 holds nothing, lwIP falls back to real NDP, and AWDL never answers an NS.
- *
- * Idempotent, and internally rate-limited to one seed per peer per 500 ms. Call it
- * before connect() AND while the connection is open: lwIP's neighbour cache holds about
- * three entries (LWIP_ND6_NUM_NEIGHBORS), so a busy room evicts a peer mid-transfer and
- * the symptom is a stall, not an error. */
-void awdl_seed_peer(const uint8_t mac[6]);
-
 /* The lwIP interface index for sockaddr_in6::sin6_scope_id. A link-local socket without
  * a scope id goes nowhere, and neither connect() nor errno says why. 0 before begin(). */
 int awdl_netif_index(void);
