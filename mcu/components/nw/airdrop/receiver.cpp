@@ -65,6 +65,7 @@ constexpr size_t PendingConnections = 4;
 constexpr int64_t HandshakeTimeout = 12 * Second;
 constexpr int64_t UploadIdleTimeout = 2 * 60 * Second;
 constexpr int64_t UploadTimeout = 30 * 60 * Second;
+constexpr int64_t UploadCloseTimeout = 8 * Second;
 constexpr int64_t HandshakeIdle = 1200 * 1000;
 std::atomic<AirDropState> state{AirDropIdle};
 std::atomic<AirDropDestination> destination{AirDropAuto};
@@ -360,6 +361,25 @@ struct Connection {
         if (length < 0 || size_t(length) >= HeaderCapacity || size > IdentityCapacity) return false;
         if (size) memcpy(message + length, body, size);
         return write(message, length + size);
+    }
+
+    void finishUpload()
+    {
+        // The TCP send only queues the reply. Let the peer close its side
+        // before turning off the radio, so a missed Wi-Fi window can retry.
+        uploadEnd = 0;
+        deadline = esp_timer_get_time() + UploadCloseTimeout;
+        while (active()) {
+            const int result = mbedtls_ssl_close_notify(&ssl);
+            if (!result) {
+                shutdown(fd, SHUT_WR);
+                uint8_t unused;
+                (void)read(&unused, 1);
+                return;
+            }
+            if (result != MBEDTLS_ERR_SSL_WANT_WRITE && result != MBEDTLS_ERR_SSL_WANT_READ) return;
+            if (!waitForIo(result)) return;
+        }
     }
 };
 
@@ -811,7 +831,7 @@ struct Receiver {
                         state = AirDropUnpackingCartridge;
                         printf("airdrop: received %lu archive bytes; closing Wi-Fi before unpacking\n",
                                static_cast<unsigned long>(cartArchive.size));
-                        mbedtls_ssl_close_notify(&conn.ssl);
+                        conn.finishUpload();
                     } else {
                         receiveError = "SENDER CONNECTION LOST";
                     }
@@ -826,7 +846,7 @@ struct Receiver {
                                 staging ? AirDropArchiveResult::Invalid : transfer.decode();
             if (result == AirDropArchiveResult::Ok && transfer.finish() && conn.response("200 OK")) {
                 state = AirDropSaving;
-                mbedtls_ssl_close_notify(&conn.ssl);
+                conn.finishUpload();
                 game = transfer.game;
                 transfer.ramHeld = false;
             } else {
