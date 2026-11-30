@@ -125,6 +125,7 @@ static bool     awdl_win_phase(const struct AwdlWinState *w, int64_t *out);
    free; the alternative is a permission that works at -O0 and not at -Os. */
 static volatile bool  g_in_tap = false;
 static std::atomic<awdl_rx_tap_fn> g_rx_tap{nullptr};
+static std::atomic<awdl_presence_tap_fn> g_presence_tap{nullptr};
 static void          *g_rx_tap_ctx = nullptr;
 static void build_awdl_data_at(uint8_t *buf, const uint8_t *dst_mac, uint16_t ethertype,
                                int iplen, uint16_t seq);
@@ -1198,6 +1199,14 @@ static void process_frame(const RawFrameInfo *f, const uint8_t *pl) {
         default: break;
       }
     }
+    const auto presence = g_presence_tap.load(std::memory_order_acquire);
+    if (presence && (h.subtype == AWDL_SUBTYPE_MIF || h.subtype == AWDL_SUBTYPE_PSF) &&
+        memcmp(src, g_awdl_mac, 6) && esp_timer_get_time() - f->now_us < 10000) {
+      const bool was_in_tap = g_in_tap;
+      g_in_tap = true;
+      presence(src);
+      g_in_tap = was_in_tap;
+    }
   }
 done_frame:
   uint32_t dt = (uint32_t)(esp_timer_get_time() - t0);
@@ -1616,6 +1625,10 @@ int awdl_rx_tap_set(awdl_rx_tap_fn fn, void *ctx) {
   g_rx_tap_ctx = ctx;
   g_rx_tap.store(fn, std::memory_order_release);
   return 0;
+}
+
+void awdl_presence_tap_set(awdl_presence_tap_fn fn) {
+  g_presence_tap.store(fn, std::memory_order_release);
 }
 
 /* --- the announce hook -------------------------------------------------------------
@@ -2416,6 +2429,7 @@ esp_err_t awdl_end(void) {
   }
   g_proc_started = false;
   awdl_rx_tap_set(nullptr, nullptr);
+  awdl_presence_tap_set(nullptr);
   g_next_mif_cb.store(nullptr);
 
   /* 2. The radio. Promiscuous off FIRST: sniffer_cb writes into the frame ring from the

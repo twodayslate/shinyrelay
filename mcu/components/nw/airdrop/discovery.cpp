@@ -22,10 +22,18 @@ constexpr size_t MaxDnsReply = 12 + 6 * 10 + ServiceNameBytes + 5 * InstanceName
 uint8_t reply[AWDL_TX_HEADROOM + 48 + MaxDnsReply];
 size_t replyLength;
 AdDnssdOwn own;
-constexpr size_t MaxQueriers = 8;
-uint8_t queriers[MaxQueriers][6];
-size_t querierCount, nextQuerier;
-std::atomic_bool stopping, replying;
+constexpr size_t MaxPeers = 8;
+constexpr uint32_t RepeatAnnouncementMs = 2000;
+constexpr uint32_t NearbyReplyMs = 100;
+struct Peer {
+    uint8_t mac[6];
+    uint32_t advertised;
+};
+Peer peers[MaxPeers];
+size_t peerCount, nextPeer;
+uint32_t lastAnnouncement;
+std::atomic_bool stopping, replying, announcing;
+std::atomic<unsigned> advertisements;
 size_t nextGoodbye, goodbyesLeft;
 std::atomic_bool goodbyeDone;
 std::atomic<unsigned> goodbyesSent;
@@ -146,13 +154,36 @@ static int build_mdns_ip6(uint8_t *frame, bool goodbye) {
   return (int)(p - buf);
 }
 
-void rememberQuerier(const uint8_t src[6])
+Peer &rememberPeer(const uint8_t src[6])
 {
-    for (size_t i = 0; i < querierCount; ++i)
-        if (memcmp(src, queriers[i], sizeof queriers[i]) == 0) return;
-    memcpy(queriers[nextQuerier], src, sizeof queriers[nextQuerier]);
-    nextQuerier = (nextQuerier + 1) % MaxQueriers;
-    if (querierCount < MaxQueriers) ++querierCount;
+    for (size_t i = 0; i < peerCount; ++i)
+        if (memcmp(src, peers[i].mac, 6) == 0) return peers[i];
+    auto &peer = peers[nextPeer];
+    memcpy(peer.mac, src, 6);
+    peer.advertised = 0;
+    nextPeer = (nextPeer + 1) % MaxPeers;
+    if (peerCount < MaxPeers) ++peerCount;
+    return peer;
+}
+
+void announcePeer(const uint8_t src[6])
+{
+    if (!announcing) return;
+    replying = true;
+    if (!stopping && announcing) {
+        const uint32_t now = esp_timer_get_time() / 1000;
+        if (!lastAnnouncement || now - lastAnnouncement >= NearbyReplyMs) {
+            auto &peer = rememberPeer(src);
+            if (!peer.advertised || now - peer.advertised >= RepeatAnnouncementMs) {
+                // Link-layer multicast data frames are rejected by the ESP32 AP
+                // driver. Deliver the Bonjour announcement to the peer we
+                // just heard without changing the multicast IPv6 destination.
+                peer.advertised = lastAnnouncement = now;
+                if (awdl_tx_ip6_now(src, reply, replyLength) == 0) ++advertisements;
+            }
+        }
+    }
+    replying = false;
 }
 
 void onFrame(void *, const uint8_t src[6], const uint8_t *ip, size_t length)
@@ -167,9 +198,11 @@ void onFrame(void *, const uint8_t src[6], const uint8_t *ip, size_t length)
 
     replying = true;
     if (!stopping) {
-        rememberQuerier(src);
-        if (!ad_dnssd_known_answer_suppresses(dns, dnsLength, &own))
-            awdl_tx_ip6_now(src, reply, replyLength);
+        auto &peer = rememberPeer(src);
+        if (!ad_dnssd_known_answer_suppresses(dns, dnsLength, &own)) {
+            if (awdl_tx_ip6_now(src, reply, replyLength) == 0)
+                peer.advertised = esp_timer_get_time() / 1000;
+        }
     }
     replying = false;
 }
@@ -177,8 +210,8 @@ void onFrame(void *, const uint8_t src[6], const uint8_t *ip, size_t length)
 void sendGoodbye()
 {
     // AWDL's ESP32 driver accepts a unicast link destination for these mDNS packets.
-    if (awdl_tx_ip6_now(queriers[nextGoodbye], reply, replyLength) == 0) ++goodbyesSent;
-    nextGoodbye = (nextGoodbye + 1) % querierCount;
+    if (awdl_tx_ip6_now(peers[nextGoodbye].mac, reply, replyLength) == 0) ++goodbyesSent;
+    nextGoodbye = (nextGoodbye + 1) % peerCount;
     if (--goodbyesLeft) awdl_on_next_mif(sendGoodbye);
     else goodbyeDone = true;
 }
@@ -188,28 +221,39 @@ void AirDropStartDiscovery(const AwdlIdentity &identity)
 {
     g_id = identity;
     own = {g_id.instance};
-    querierCount = nextQuerier = 0;
+    peerCount = nextPeer = 0;
+    lastAnnouncement = advertisements = 0;
     stopping = false;
+    announcing = true;
     replyLength = build_mdns_ip6(reply, false);
     awdl_rx_tap_set(onFrame, nullptr);
+    awdl_presence_tap_set(announcePeer);
 }
+
+void AirDropPauseAnnouncements()
+{
+    announcing = false;
+}
+
+unsigned AirDropAnnouncements() { return advertisements; }
 
 void AirDropStopDiscovery()
 {
     stopping = true;
+    awdl_presence_tap_set(nullptr);
     awdl_rx_tap_set(nullptr, nullptr);
     const int64_t deadline = esp_timer_get_time() + 1500000;
     // The receive callback may still be using the shared frame buffer.
     while (replying && esp_timer_get_time() < deadline) vTaskDelay(1);
-    if (replying || !querierCount) return;
+    if (replying || !peerCount) return;
 
     replyLength = build_mdns_ip6(reply, true);
     nextGoodbye = 0;
-    goodbyesLeft = querierCount * 2;
+    goodbyesLeft = peerCount * 2;
     goodbyesSent = 0;
     goodbyeDone = false;
     awdl_on_next_mif(sendGoodbye);
     while (!goodbyeDone && esp_timer_get_time() < deadline) vTaskDelay(1);
     if (goodbyesSent) vTaskDelay(pdMS_TO_TICKS(30));
-    printf("airdrop: DNS goodbye sent %u/%u\n", goodbyesSent.load(), unsigned(querierCount * 2));
+    printf("airdrop: DNS goodbye sent %u/%u\n", goodbyesSent.load(), unsigned(peerCount * 2));
 }

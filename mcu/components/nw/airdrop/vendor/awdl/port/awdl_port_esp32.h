@@ -79,6 +79,11 @@ typedef void (*awdl_rx_tap_fn)(void *ctx, const uint8_t src[6],
                                const uint8_t *ip6, size_t iplen);
 int awdl_rx_tap_set(awdl_rx_tap_fn fn, void *ctx);
 
+/* Called on the same frame task as the RX tap after hearing a peer on
+ * channel 6. The peer can still receive a bounded immediate unicast reply. */
+using awdl_presence_tap_fn = void (*)(const uint8_t src[6]);
+void awdl_presence_tap_set(awdl_presence_tap_fn fn);
+
 /* Inject one complete IPv6 packet NOW, outside the window gate. The port adds the
  * 802.11 + LLC + awdl_data wrap.
  *

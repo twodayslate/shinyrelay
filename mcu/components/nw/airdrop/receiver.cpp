@@ -50,6 +50,8 @@ const char *CfDev_AirDropCartWrite(uint32_t size, uint32_t crc, const uint8_t sh
 }
 
 void AirDropStartDiscovery(const AwdlIdentity &identity);
+void AirDropPauseAnnouncements();
+unsigned AirDropAnnouncements();
 void AirDropStopDiscovery();
 
 namespace {
@@ -826,6 +828,7 @@ struct Receiver {
                 conn.response("409 Conflict");
                 return false;
             }
+            if (!local) AirDropPauseAnnouncements();
             state = AirDropPending;
             char address[INET6_ADDRSTRLEN];
             inet_ntop(AF_INET6, &peer.sin6_addr, address, sizeof address);
@@ -1357,11 +1360,11 @@ int command(int argc, char **argv)
             AwdlIdentity identity;
             awdl_identity(&identity);
             printf("airdrop: AWDL %s, peers %ld, synchronized %d, channel windows 0x%04x, "
-                   "frames %lu, frame errors %lu, DNS replies %lu, DNS errors %lu\n",
+                   "frames %lu, frame errors %lu, DNS sent %lu, DNS errors %lu, unsolicited %u\n",
                    identity.instance, long(link.peers), int(link.locked), unsigned(link.ch6_mask),
                    static_cast<unsigned long>(link.mif_sent), static_cast<unsigned long>(link.tx_errors),
                    static_cast<unsigned long>(awdl_tx_now_count()),
-                   static_cast<unsigned long>(awdl_tx_now_errors()));
+                   static_cast<unsigned long>(awdl_tx_now_errors()), AirDropAnnouncements());
             struct AwdlDiag packets;
             awdl_diag_read(&packets, false);
             printf("airdrop: AWDL unicast RX %lu, neighbor requests %lu, netif RX %lu, "
