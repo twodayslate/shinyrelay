@@ -9,11 +9,15 @@ DEF HUD_VBK  EQU $FF4F
 DEF HUD_BCPS EQU $FF68
 DEF HUD_BCPD EQU $FF69
 DEF HUD_MAP  EQU $9800
+DEF HUD_ART_MAP EQU $9C00
+DEF HUD_ART_SIZE EQU $0C08         ; cf_proto.h: pattern bytes, map, palette
+DEF HUD_MODE_BRANDED EQU 2        ; CF_WRITER_HUD_BRANDED
 DEF HUD_PHASE   EQU HUD_MAP + 6 * 32 + 2
 DEF HUD_BAR     EQU HUD_MAP + 8 * 32 + 5
 DEF HUD_PERCENT EQU HUD_MAP + 9 * 32 + 8
 DEF HUD_WARNING EQU HUD_MAP + 12 * 32 + 2
 DEF HUD_INSERT  EQU HUD_MAP + 14 * 32 + 2
+DEF HUD_CHECK    EQU 1
 DEF HUD_WRITE    EQU 2              ; cf_proto.h: plus 0..99 percent
 DEF HUD_VERIFY   EQU 102            ; plus 0..99 percent
 DEF HUD_COMPLETE EQU 202
@@ -35,7 +39,11 @@ HudUpdate:
     cp b
     ret z
     and a
-    jr nz, .wait
+    jr z, .init
+    ldh a, [HUD_LCDC]
+    bit 3, a                       ; the second tile map is the licensed wait screen
+    jr z, .wait
+.init
     push bc
     call HudInit
     pop bc
@@ -152,7 +160,7 @@ HudUpdate:
     jr nz, :-
     ret
 
-HudInit:
+HudLcdOff:
     ldh a, [HUD_LCDC]
     bit 7, a
     jr z, .off
@@ -164,6 +172,12 @@ HudInit:
     ldh [HUD_SCX], a
     ldh [HUD_SCY], a
     ldh [HUD_VBK], a
+    scf
+    ret
+
+HudInit:
+    call HudLcdOff
+    ret nc
     ld a, $E4
     ldh [HUD_BGP], a
     ld a, $80                      ; palette 0, autoincrement
@@ -188,27 +202,15 @@ HudInit:
     dec b
     jr nz, .tile
     ld hl, HUD_MAP
-    ld bc, 32 * 32
-:   xor a
-    ld [hli], a
-    dec bc
-    ld a, b
-    or c
-    jr nz, :-
+    call HudClearMap
     ; Clear tile attributes in CGB mode. In DMG mode VBK reads as $FF.
-    ld a, 1
-    ldh [HUD_VBK], a
     ldh a, [HUD_VBK]
     cp $FF
     jr z, .text
+    ld a, 1
+    ldh [HUD_VBK], a
     ld hl, HUD_MAP
-    ld bc, 32 * 32
-:   xor a
-    ld [hli], a
-    dec bc
-    ld a, b
-    or c
-    jr nz, :-
+    call HudClearMap
 .text
     xor a
     ldh [HUD_VBK], a
@@ -224,6 +226,102 @@ HudInit:
     ld a, $91                      ; LCD on, unsigned tiles, background only
     ldh [HUD_LCDC], a
     scf
+    ret
+
+; One local read before the writer sends HELLO. A missing or unreadable optional
+; asset falls back to the normal HUD. The ordinary command data buffer is idle here.
+HudWaitArt:
+    xor a
+    ldh [HUD_VBK], a
+    ldh a, [HUD_VBK]
+    cp $FF
+    jr z, .fallback
+    xor a
+    ldh [NW_PTRL], a
+    ldh [NW_PTRH], a
+    ld c, LOW(NW_DATA)
+    ld hl, .request
+    ld b, 6
+:   ld a, [hli]
+    ldh [c], a
+    dec b
+    jr nz, :-
+    ld d, 2
+    call TransactTimed
+    jr nz, .fallback
+    ld a, 4
+    ldh [NW_PTRL], a
+    ldh a, [c]
+    cp LOW(HUD_ART_SIZE)
+    jr nz, .fallback
+    ldh a, [c]
+    cp HIGH(HUD_ART_SIZE)
+    jr nz, .fallback
+    ld a, 10
+    ldh [NW_PTRL], a
+    ld hl, BUF
+    ld de, HUD_ART_SIZE
+:   ldh a, [c]
+    ld [hli], a
+    dec de
+    ld a, d
+    or e
+    jr nz, :-
+    jr HudDrawArt
+.fallback
+    xor a
+    ret
+.request
+    db 1, $20, 0, 0, 0, $80       ; CF_LOAD, CF_WRITER_HUD_ART_OFFSET
+
+HudDrawArt:
+    call HudLcdOff
+    ret nc
+    ld de, BUF
+    ld hl, $8000
+    ld bc, 128 * 16
+    call .copy
+    ld hl, HUD_ART_MAP
+    ld bc, 32 * 32
+    call .copy
+    ld a, $80
+    ldh [HUD_BCPS], a
+    ld b, 8
+:   ld a, [de]
+    inc de
+    ldh [HUD_BCPD], a
+    dec b
+    jr nz, :-
+    ld a, 1
+    ldh [HUD_VBK], a
+    ld hl, HUD_ART_MAP
+    call HudClearMap             ; palette 0, tile bank 0, no transforms
+    xor a
+    ldh [HUD_VBK], a
+    ld a, HUD_CHECK
+    ld [vHud], a
+    ld a, $99                    ; LCD on, unsigned tiles, second background map
+    ldh [HUD_LCDC], a
+    scf
+    ret
+.copy
+    ld a, [de]
+    inc de
+    ld [hli], a
+    dec bc
+    ld a, b
+    or c
+    jr nz, .copy
+    ret
+
+HudClearMap:
+    ld bc, 32 * 32
+:   xor a
+    ld [hli], a
+    dec bc
+    ld a, b
+    or c
+    jr nz, :-
     ret
 
 HudVBlank:

@@ -61,7 +61,10 @@
 #define CF_BUF         0xD000u   /* 4 KiB data buffer, D000-DFFF */
 #define CF_BUF_SIZE    4096u
 #define CF_WRITER_VER  1u
-#define CF_WRITER_HUD_OFFSET 6u  /* optional initial display state in the bundled writer image */
+#define CF_WRITER_HUD_OFFSET     6u       /* display mode in the bundled writer image */
+#define CF_WRITER_HUD_BRANDED    2u       /* show Cart Clinic artwork during checking */
+#define CF_WRITER_HUD_ART_OFFSET 0x8000u  /* CF_LOAD offset reserved for the optional artwork */
+#define CF_WRITER_HUD_ART_SIZE   0x0c08u  /* 128 tiles, 32x32 tile map, 4 RGB555 colors */
 #define CF_HUD_HIDDEN      0u
 #define CF_HUD_CHECK       1u
 #define CF_HUD_WRITE       2u    /* plus 0..99 percent */

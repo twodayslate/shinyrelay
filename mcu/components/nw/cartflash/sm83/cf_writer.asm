@@ -112,7 +112,16 @@ Start:
     ld [vHud], a
     ld [vHudMiss], a
     ld a, [HudEnabled]
+    and a
+    jr z, .hello
+    cp HUD_MODE_BRANDED
+    jr nz, .plain
+    call HudWaitArt
+    jr c, .hello
+.plain
+    ld a, HUD_CHECK
     call HudUpdate
+.hello
     call CrcInit
     call CmdHello
 .loop
@@ -250,11 +259,12 @@ Exchange:
 
 ; SEND, wait for RX_READY (~12 s). z: status OK, c = LOW(NW_DATA)
 Transact:
+    ld d, 12
+TransactTimed:
     xor a
     ldh [NW_CMD], a
     inc a
     ldh [NW_CMD], a
-    ld d, 12
 .o  ld bc, 0
 .i  ldh a, [NW_STAT]
     bit 1, a

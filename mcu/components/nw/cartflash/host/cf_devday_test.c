@@ -171,10 +171,24 @@ static void check_writer_load(cf_esp_t *cart)
     uint16_t loaded;
     uint32_t total;
     assert(cf_esp_op(cart, NW_OP_CF_LOAD, offset, sizeof offset, &byte, 1, &loaded, &total) == NW_S_OK);
-    assert(loaded == 1 && total == sizeof cf_writer_bin && byte == CF_HUD_CHECK);
+    assert(loaded == 1 && total == sizeof cf_writer_bin);
+    const uint8_t art[] = { CF_WRITER_HUD_ART_OFFSET & 0xff, CF_WRITER_HUD_ART_OFFSET >> 8 };
+#ifdef CF_CART_CLINIC_ART
+    assert(byte == CF_WRITER_HUD_BRANDED);
+    uint8_t artwork[CF_WRITER_HUD_ART_SIZE];
+    assert(cf_esp_op(cart, NW_OP_CF_LOAD, art, sizeof art, &byte, 1, &loaded, &total) == NW_S_TOO_LARGE);
+    assert(cf_esp_op(cart, NW_OP_CF_LOAD, art, sizeof art, artwork, sizeof artwork, &loaded, &total) == NW_S_OK);
+    assert(loaded == sizeof artwork && total == loaded && !memcmp(artwork, cf_cart_clinic_art, loaded));
+#else
+    assert(byte == CF_HUD_CHECK);
+    assert(cf_esp_op(cart, NW_OP_CF_LOAD, art, sizeof art, &byte, 1, &loaded, &total) == NW_S_BAD_REQUEST);
+#endif
     cart->opt.strm_src = 2;
     assert(cf_esp_op(cart, NW_OP_CF_LOAD, offset, sizeof offset, &byte, 1, &loaded, &total) == NW_S_OK);
     assert(loaded == 1 && total == sizeof cf_writer_bin && byte == CF_HUD_HIDDEN);
+#ifdef CF_CART_CLINIC_ART
+    assert(cf_esp_op(cart, NW_OP_CF_LOAD, art, sizeof art, &byte, 1, &loaded, &total) == NW_S_DENIED);
+#endif
     assert(encode_hud(cart) == CF_HUD_HIDDEN);
     cart->opt.strm_src = CF_SRC_AIRDROP;
 }

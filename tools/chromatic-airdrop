@@ -33,9 +33,15 @@ case ${1:-} in
             exit 1
         fi
         shift
+        art=${SHINYRELAY_CART_CLINIC_BMP:-}
+        case "$art" in
+            ''|/*) ;;
+            *) art="$PWD/$art" ;;
+        esac
         cd "$root/mcu"
         exec idf.py -B build/airdrop -D SDKCONFIG=build/airdrop/sdkconfig \
             -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.usbcart;sdkconfig.wifiinst;sdkconfig.airdrop' \
+            -D "SHINYRELAY_CART_CLINIC_BMP=$art" \
             build "$@"
         ;;
 esac

@@ -143,6 +143,17 @@ has the Finder receiver. To use an image from another path, pass
 `--image /path/to/mcu_fw.bin` to each install command. Use
 `install --official` for the cached public Shiny Relay release.
 
+To show the licensed ModRetro **Please Wait** image while the cartridge is
+being checked, supply the 160 × 144 `please_wait.bmp` from your ModRetro
+Cart Clinic installation when building. The artwork is loaded from the local
+file at build time. The separate writing and verification percentages appear
+as soon as those phases begin.
+
+```sh
+SHINYRELAY_CART_CLINIC_BMP='/Applications/ChromaticFirmwareUpdater.app/Contents/Resources/resources/img/cartclinic/please_wait.bmp' \
+  ./tools/chromatic-airdrop build
+```
+
 ### Back up and restore
 
 Backups are stored in private directories under

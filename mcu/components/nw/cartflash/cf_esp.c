@@ -14,6 +14,10 @@
 #include "cf_writer_bin.h"
 #include "cf_probe_bin.h"
 #include "../nw_esp.h"
+#ifdef CF_CART_CLINIC_ART
+#include "cf_cart_clinic_art.h"
+_Static_assert(sizeof cf_cart_clinic_art == CF_WRITER_HUD_ART_SIZE, "Cart Clinic artwork size");
+#endif
 
 uint32_t cf_stage_rom_off = 0x210000u;   /* cf_usb.h CF_STAGE_ROM_A until the boot says otherwise */
 int cf_stage_hold;
@@ -2729,20 +2733,33 @@ uint8_t cf_esp_op(void *user, uint8_t op, const uint8_t *body, uint16_t blen,
     if (op == NW_OP_CF_LOAD) {
         if (!c->armed && !c->probe_armed) return NW_S_DENIED;
         if (blen < 2) return NW_S_BAD_REQUEST;
+        const uint32_t off = (uint32_t)(body[0] | (body[1] << 8));
+        const int display = !c->probe_armed && airdrop_writer(c);
+#ifdef CF_CART_CLINIC_ART
+        if (off == CF_WRITER_HUD_ART_OFFSET) {
+            if (!display) return NW_S_DENIED;
+            if (cap < sizeof cf_cart_clinic_art) return NW_S_TOO_LARGE;
+            memcpy(out, cf_cart_clinic_art, sizeof cf_cart_clinic_art);
+            *out_len = *total = sizeof cf_cart_clinic_art;
+            return NW_S_OK;
+        }
+#endif
         const uint8_t *img = cf_writer_bin;
         uint32_t size = sizeof cf_writer_bin;
         if (c->probe_armed) {
             img = c->probe_flashid ? cf_probe_flashid_bin : cf_probe_bin;
             size = c->probe_flashid ? sizeof cf_probe_flashid_bin : sizeof cf_probe_bin;
         }
-        const uint32_t off = (uint32_t)(body[0] | (body[1] << 8));
         if (off > size) return NW_S_BAD_REQUEST;
         uint32_t k = size - off;
         if (k > cap) k = cap;
         memcpy(out, img + off, k);
-        if (!c->probe_armed && airdrop_writer(c) && off <= CF_WRITER_HUD_OFFSET &&
-            CF_WRITER_HUD_OFFSET - off < k)
+        if (display && off <= CF_WRITER_HUD_OFFSET && CF_WRITER_HUD_OFFSET - off < k)
+#ifdef CF_CART_CLINIC_ART
+            out[CF_WRITER_HUD_OFFSET - off] = CF_WRITER_HUD_BRANDED;
+#else
             out[CF_WRITER_HUD_OFFSET - off] = CF_HUD_CHECK;
+#endif
         *out_len = (uint16_t)k;
         *total = size;
         return NW_S_OK;

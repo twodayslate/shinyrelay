@@ -28,6 +28,18 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -fstack-usage)
 if(CONFIG_NW_CARTFLASH)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE NW_CARTFLASH=1)
 endif()
+set(SHINYRELAY_CART_CLINIC_BMP "" CACHE FILEPATH "Licensed 160x144 Cart Clinic wait artwork")
+if(CONFIG_NW_CARTFLASH AND CONFIG_NW_AIRDROP AND SHINYRELAY_CART_CLINIC_BMP)
+    set(art_converter "${CMAKE_CURRENT_SOURCE_DIR}/cartflash/sm83/make_cart_clinic_art.py")
+    set(art_header "${CMAKE_CURRENT_BINARY_DIR}/cf_cart_clinic_art.h")
+    add_custom_command(OUTPUT "${art_header}"
+        COMMAND "${PYTHON}" "${art_converter}" "${SHINYRELAY_CART_CLINIC_BMP}" "${art_header}"
+        DEPENDS "${art_converter}" "${SHINYRELAY_CART_CLINIC_BMP}"
+        VERBATIM)
+    target_sources(${COMPONENT_LIB} PRIVATE "${art_header}")
+    target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE CF_CART_CLINIC_ART=1)
+endif()
 # lane gamecomp1: the SGZ1 unpack is CPU bound on a play's start: -O2 (the build default is -Os)
 if(CONFIG_NW_CARTFLASH)
     set_source_files_properties(cartflash/cf_inflate.c cartflash/cf_sgz.c cartflash/cf_pack.c PROPERTIES COMPILE_FLAGS -O2)   # (lane ui110dev: the packer too)
