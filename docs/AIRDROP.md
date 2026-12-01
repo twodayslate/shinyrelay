@@ -144,11 +144,10 @@ has the Finder receiver. To use an image from another path, pass
 `--image /path/to/mcu_fw.bin` to each install command. Use
 `install --official` for the cached public Shiny Relay release.
 
-To keep the licensed ModRetro **Please Wait** image above the cartridge status,
+To show the licensed ModRetro **Please Wait** image during cartridge writes,
 supply the 160 × 144 `please_wait.bmp` from your ModRetro Cart Clinic
 installation when building. The artwork is loaded from the local file at build
-time. The bottom of the screen shows the current phase, measured progress, and
-power warning while the writer works.
+time. Its bottom margin shows the current phase and measured progress.
 
 ```sh
 SHINYRELAY_CART_CLINIC_BMP='/Applications/ChromaticFirmwareUpdater.app/Contents/Resources/resources/img/cartclinic/please_wait.bmp' \

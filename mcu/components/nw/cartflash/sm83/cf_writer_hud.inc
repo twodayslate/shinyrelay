@@ -20,8 +20,6 @@ DEF HUD_INSERT  EQU HUD_MAP + 14 * 32 + 2
 DEF HUD_ART_PHASE   EQU HUD_ART_MAP + 16 * 32 + 2
 DEF HUD_ART_BAR     EQU HUD_ART_MAP + 17 * 32 + 3
 DEF HUD_ART_PERCENT EQU HUD_ART_MAP + 17 * 32 + 14
-DEF HUD_ART_WARNING EQU HUD_ART_MAP + 18 * 32 + 2
-DEF HUD_ART_INSERT  EQU HUD_ART_MAP + 19 * 32 + 2
 DEF HUD_ART_TILE    EQU 40        ; first tile ID reserved for the bitmap
 DEF HUD_CHECK    EQU 1
 DEF HUD_WRITE    EQU 2              ; cf_proto.h: plus 0..99 percent
@@ -157,10 +155,13 @@ HudUpdate:
     cp HUD_STOPPED
     ret nz
 .clearWarning
-    call HudWarningCell
+    ld a, [vHudArt]
+    and a
+    ret nz
+    ld hl, HUD_WARNING
     ld b, 16
     call .clear
-    call HudInsertCell
+    ld hl, HUD_INSERT
     ld b, 16
 .clear
     xor a
@@ -183,22 +184,6 @@ HudPercentCell:
     and a
     ret z
     ld hl, HUD_ART_PERCENT
-    ret
-
-HudWarningCell:
-    ld hl, HUD_WARNING
-    ld a, [vHudArt]
-    and a
-    ret z
-    ld hl, HUD_ART_WARNING
-    ret
-
-HudInsertCell:
-    ld hl, HUD_INSERT
-    ld a, [vHudArt]
-    and a
-    ret z
-    ld hl, HUD_ART_INSERT
     ret
 
 HudLcdOff:
@@ -246,19 +231,16 @@ HudInit:
     ld hl, HUD_MAP + 3 * 32 + 2
     ld de, HudTitle
     call HudLine
-    call HudDrawWarnings
+    ld hl, HUD_WARNING
+    ld de, HudWarning
+    call HudLine
+    ld hl, HUD_INSERT
+    ld de, HudInsert
+    call HudLine
     ld a, $91                      ; LCD on, unsigned tiles, background only
     ldh [HUD_LCDC], a
     scf
     ret
-
-HudDrawWarnings:
-    call HudWarningCell
-    ld de, HudWarning
-    call HudLine
-    call HudInsertCell
-    ld de, HudInsert
-    jp HudLine
 
 ; One local read before the writer sends HELLO. A missing or unreadable optional
 ; asset falls back to the normal HUD. The ordinary command data buffer is idle here.
@@ -331,19 +313,17 @@ HudDrawArt:
     xor a
     ldh [HUD_VBK], a
     call HudLoadFont
+    ; The original bitmap's bottom 16 pixels are a blank margin.
     ld hl, HUD_ART_MAP + 16 * 32
-    ld bc, 4 * 32
+    ld bc, 2 * 32
     call HudClear
     ld a, 1
     ld [vHudArt], a
-    call HudDrawWarnings
     ld hl, HUD_ART_PHASE
     ld de, HudChecking
     call HudLine
     ld a, HUD_CHECK
     ld [vHud], a
-    ld a, 16                    ; move the artwork up to leave four footer rows
-    ldh [HUD_SCY], a
     ld a, $99                    ; LCD on, unsigned tiles, second background map
     ldh [HUD_LCDC], a
     scf
