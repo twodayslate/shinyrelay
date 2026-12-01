@@ -132,7 +132,8 @@ void recoverTransfer()
 bool activeState(AirDropState current)
 {
     return (current >= AirDropStarting && current <= AirDropSaving) || current == AirDropApproved ||
-           current == AirDropConfirmCartridge || current == AirDropWritingCartridge || current == AirDropUnpackingCartridge;
+           current == AirDropConfirmCartridge || current == AirDropWritingCartridge ||
+           current == AirDropUnpackingCartridge || current == AirDropCanceling;
 }
 
 bool toCartridge() { return destination.load() == AirDropCartridge; }
@@ -1368,16 +1369,12 @@ AirDropSaveResult saveToCartridge(const AirDropGame &game, bool verified)
     }
     printf("airdrop: verified %lu staged ROM bytes; awaiting cartridge overwrite confirmation\n",
            static_cast<unsigned long>(game.size));
-    const int64_t deadline = esp_timer_get_time() + 60 * Second;
     snprintf(cartridgeTitle, sizeof cartridgeTitle, "%s", game.title);
     cartridgeProgress = 0;
     state = AirDropConfirmCartridge;
-    while (!stop && state == AirDropConfirmCartridge && esp_timer_get_time() < deadline)
+    while (!stop && state == AirDropConfirmCartridge)
         vTaskDelay(pdMS_TO_TICKS(50));
     if (stop || state != AirDropWritingCartridge) {
-        auto pending = AirDropConfirmCartridge;
-        state.compare_exchange_strong(pending, AirDropSaving);
-        saveError = "CARTRIDGE WRITE EXPIRED";
         CfRc_AirDropRamDiscard();
         return Result::Failed;
     }
@@ -1511,8 +1508,8 @@ void worker(void *)
         const auto result = saveResult.load();
         const bool complete = result == Result::SavedDevice || result == Result::AlreadyOnDevice ||
                               result == Result::SavedCard || result == Result::PlayRequested || result == Result::SavedCartridge;
-        printf("airdrop: %s\n", NwAirDrop_ResultText());
-        const bool canceled = stop && target == AirDropCartridge;
+        const bool canceled = target == AirDropCartridge && (stop || state == AirDropCanceling);
+        printf("airdrop: %s\n", canceled ? "CARTRIDGE TRANSFER CANCELED" : NwAirDrop_ResultText());
         state = canceled ? AirDropIdle : complete ? AirDropComplete : AirDropSaveFailed;
     } else {
         if (!stop && !receiveError && state == AirDropApproved) receiveError = "UPLOAD DID NOT START";
@@ -1683,6 +1680,11 @@ void NwAirDrop_ConfirmCartridge(void)
 void NwAirDrop_Cancel(void)
 {
     auto previous = state.load();
+    // Keep Yes and Cancel mutually exclusive once the verified ROM is waiting.
+    if (previous == AirDropConfirmCartridge && state.compare_exchange_strong(previous, AirDropCanceling)) {
+        puts("airdrop: cancel requested");
+        return;
+    }
     if ((previous == AirDropSaving && !toCartridge()) || previous == AirDropWritingCartridge) return;
     if (!stop.exchange(true) && activeState(previous)) puts("airdrop: cancel requested");
     if (previous == AirDropComplete || previous == AirDropFailed || previous == AirDropSaveFailed)
@@ -1692,8 +1694,7 @@ void NwAirDrop_Cancel(void)
 void NwAirDrop_MenuClosed(void)
 {
     const auto current = state.load();
-    if (current == AirDropStarting || current == AirDropListening || current == AirDropPending ||
-        current == AirDropConfirmCartridge)
+    if (current == AirDropStarting || current == AirDropListening || current == AirDropPending)
         NwAirDrop_Cancel();
 }
 

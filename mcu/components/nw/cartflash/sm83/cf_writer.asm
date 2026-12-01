@@ -95,6 +95,7 @@ DEF vTry    EQU $CE2A
 DEF vHello  EQU $CE30   ; 82: ver, cgb, header 0x100-0x14F
 DEF vHud     EQU $CE82
 DEF vHudMiss EQU $CE83
+DEF vHudArt  EQU $CE84
 
 SECTION "Writer", ROM0[$0]
 LOAD "WriterWram", WRAM0[$C000]
@@ -111,6 +112,7 @@ Start:
     xor a
     ld [vHud], a
     ld [vHudMiss], a
+    ld [vHudArt], a
     ld a, [HudEnabled]
     and a
     jr z, .hello

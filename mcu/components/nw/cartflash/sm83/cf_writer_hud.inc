@@ -17,6 +17,12 @@ DEF HUD_BAR     EQU HUD_MAP + 8 * 32 + 5
 DEF HUD_PERCENT EQU HUD_MAP + 9 * 32 + 8
 DEF HUD_WARNING EQU HUD_MAP + 12 * 32 + 2
 DEF HUD_INSERT  EQU HUD_MAP + 14 * 32 + 2
+DEF HUD_ART_PHASE   EQU HUD_ART_MAP + 16 * 32 + 2
+DEF HUD_ART_BAR     EQU HUD_ART_MAP + 17 * 32 + 3
+DEF HUD_ART_PERCENT EQU HUD_ART_MAP + 17 * 32 + 14
+DEF HUD_ART_WARNING EQU HUD_ART_MAP + 18 * 32 + 2
+DEF HUD_ART_INSERT  EQU HUD_ART_MAP + 19 * 32 + 2
+DEF HUD_ART_TILE    EQU 40        ; first tile ID reserved for the bitmap
 DEF HUD_CHECK    EQU 1
 DEF HUD_WRITE    EQU 2              ; cf_proto.h: plus 0..99 percent
 DEF HUD_VERIFY   EQU 102            ; plus 0..99 percent
@@ -39,11 +45,10 @@ HudUpdate:
     cp b
     ret z
     and a
-    jr z, .init
-    ldh a, [HUD_LCDC]
-    bit 3, a                       ; the second tile map is the licensed wait screen
-    jr z, .wait
-.init
+    jr nz, .wait
+    ld a, [vHudArt]
+    and a
+    jr nz, .wait
     push bc
     call HudInit
     pop bc
@@ -79,7 +84,11 @@ HudUpdate:
     ld de, HudLinkLost
 .phase
     ld hl, HUD_PHASE
-    call HudLine
+    ld a, [vHudArt]
+    and a
+    jr z, :+
+    ld hl, HUD_ART_PHASE
+:   call HudLine
 
     ld a, [vHud]
     cp HUD_COMPLETE
@@ -101,7 +110,7 @@ HudUpdate:
 .digits
     add 11                         ; undo the last subtraction and add tile index of zero
     ld e, a
-    ld hl, HUD_PERCENT
+    call HudPercentCell
     ld a, c
     and a
     jr z, :+
@@ -113,7 +122,7 @@ HudUpdate:
     ld [hli], a
     ld [hl], 0
 .drawBar
-    ld hl, HUD_BAR
+    call HudBarCell
     ld b, 10
 .bar
     ld a, HUD_BAR_EMPTY
@@ -127,7 +136,7 @@ HudUpdate:
     ret
 
 .complete
-    ld hl, HUD_PERCENT
+    call HudPercentCell
     ld a, 2                         ; tile index for 1
     ld [hli], a
     dec a                           ; tile index for 0
@@ -139,25 +148,57 @@ HudUpdate:
     jr .clearWarning
 .noProgress
     ld b, 10
-    ld hl, HUD_BAR
+    call HudBarCell
     call .clear
-    ld hl, HUD_PERCENT
+    call HudPercentCell
     ld b, 4
     call .clear
     ld a, [vHud]
     cp HUD_STOPPED
     ret nz
 .clearWarning
-    ld hl, HUD_WARNING
+    call HudWarningCell
     ld b, 16
     call .clear
-    ld hl, HUD_INSERT
+    call HudInsertCell
     ld b, 16
 .clear
     xor a
 :   ld [hli], a
     dec b
     jr nz, :-
+    ret
+
+HudBarCell:
+    ld hl, HUD_BAR
+    ld a, [vHudArt]
+    and a
+    ret z
+    ld hl, HUD_ART_BAR
+    ret
+
+HudPercentCell:
+    ld hl, HUD_PERCENT
+    ld a, [vHudArt]
+    and a
+    ret z
+    ld hl, HUD_ART_PERCENT
+    ret
+
+HudWarningCell:
+    ld hl, HUD_WARNING
+    ld a, [vHudArt]
+    and a
+    ret z
+    ld hl, HUD_ART_WARNING
+    ret
+
+HudInsertCell:
+    ld hl, HUD_INSERT
+    ld a, [vHudArt]
+    and a
+    ret z
+    ld hl, HUD_ART_INSERT
     ret
 
 HudLcdOff:
@@ -178,7 +219,7 @@ HudLcdOff:
 HudInit:
     call HudLcdOff
     ret nc
-    ld a, $E4
+    ld a, $EC                     ; ink at index 1 in DMG mode
     ldh [HUD_BGP], a
     ld a, $80                      ; palette 0, autoincrement
     ldh [HUD_BCPS], a
@@ -188,19 +229,7 @@ HudInit:
     ldh [HUD_BCPD], a
     dec b
     jr nz, :-
-    ld de, HudTiles
-    ld hl, $8000
-    ld b, (HudTilesEnd - HudTiles) / 8
-.tile
-    ld c, 8
-:   ld a, [de]
-    inc de
-    ld [hli], a
-    ld [hli], a                    ; color 3 for ink, 0 for paper
-    dec c
-    jr nz, :-
-    dec b
-    jr nz, .tile
+    call HudLoadFont
     ld hl, HUD_MAP
     call HudClearMap
     ; Clear tile attributes in CGB mode. In DMG mode VBK reads as $FF.
@@ -217,16 +246,19 @@ HudInit:
     ld hl, HUD_MAP + 3 * 32 + 2
     ld de, HudTitle
     call HudLine
-    ld hl, HUD_WARNING
-    ld de, HudWarning
-    call HudLine
-    ld hl, HUD_INSERT
-    ld de, HudInsert
-    call HudLine
+    call HudDrawWarnings
     ld a, $91                      ; LCD on, unsigned tiles, background only
     ldh [HUD_LCDC], a
     scf
     ret
+
+HudDrawWarnings:
+    call HudWarningCell
+    ld de, HudWarning
+    call HudLine
+    call HudInsertCell
+    ld de, HudInsert
+    jp HudLine
 
 ; One local read before the writer sends HELLO. A missing or unreadable optional
 ; asset falls back to the normal HUD. The ordinary command data buffer is idle here.
@@ -278,7 +310,7 @@ HudDrawArt:
     call HudLcdOff
     ret nc
     ld de, BUF
-    ld hl, $8000
+    ld hl, $8000 + HUD_ART_TILE * 16
     ld bc, 128 * 16
     call .copy
     ld hl, HUD_ART_MAP
@@ -298,8 +330,20 @@ HudDrawArt:
     call HudClearMap             ; palette 0, tile bank 0, no transforms
     xor a
     ldh [HUD_VBK], a
+    call HudLoadFont
+    ld hl, HUD_ART_MAP + 16 * 32
+    ld bc, 4 * 32
+    call HudClear
+    ld a, 1
+    ld [vHudArt], a
+    call HudDrawWarnings
+    ld hl, HUD_ART_PHASE
+    ld de, HudChecking
+    call HudLine
     ld a, HUD_CHECK
     ld [vHud], a
+    ld a, 16                    ; move the artwork up to leave four footer rows
+    ldh [HUD_SCY], a
     ld a, $99                    ; LCD on, unsigned tiles, second background map
     ldh [HUD_LCDC], a
     scf
@@ -314,8 +358,26 @@ HudDrawArt:
     jr nz, .copy
     ret
 
+HudLoadFont:
+    ld de, HudTiles
+    ld hl, $8000
+    ld b, HUD_ART_TILE
+.tile
+    ld c, 8
+:   ld a, [de]
+    inc de
+    ld [hli], a
+    xor a
+    ld [hli], a                    ; index 1 for ink, index 0 for paper
+    dec c
+    jr nz, :-
+    dec b
+    jr nz, .tile
+    ret
+
 HudClearMap:
     ld bc, 32 * 32
+HudClear:
 :   xor a
     ld [hli], a
     dec bc
@@ -348,7 +410,7 @@ HudLine:
     ret
 
 HudColors:
-    dw $7FFF, $56B5, $318C, $1084
+    dw $7FFF, $1084, $318C, $56B5
 
 PUSHC
 NEWCHARMAP CartHud
@@ -412,3 +474,4 @@ HudTiles:
     db $00, $FF, $00, $00, $00, $00, $FF, $00 ; empty segment
     db $00, $FF, $FF, $FF, $FF, $FF, $FF, $00 ; filled segment
 HudTilesEnd:
+ASSERT HudTilesEnd - HudTiles == 8 * HUD_ART_TILE, "Hud art tile range overlaps the writer font"

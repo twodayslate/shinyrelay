@@ -7,6 +7,7 @@ from struct import pack, unpack_from
 
 WIDTH, HEIGHT = 160, 144
 MAX_TILES = 128
+FIRST_ART_TILE = 40  # cf_writer_hud.inc reserves tiles 0 through 39 for the writer font.
 
 
 def read_bitmap(path):
@@ -37,9 +38,10 @@ def pack_art(rows):
     palette = list(dict.fromkeys(color for row in rows for color in row))
     if len(palette) > 4:
         raise ValueError("Cart Clinic artwork must fit in one four-color CGB palette")
+    palette[1:] = sorted(palette[1:], key=sum, reverse=True)  # index 1 is the footer's ink
     pixel_indices = {color: index for index, color in enumerate(palette)}
     tiles = {}
-    tile_map = bytearray(32 * 32)
+    tile_map = bytearray([FIRST_ART_TILE]) * (32 * 32)
     for y in range(0, HEIGHT, 8):
         for x in range(0, WIDTH, 8):
             tile = bytearray()
@@ -53,7 +55,7 @@ def pack_art(rows):
             tile_index = tiles.setdefault(bytes(tile), len(tiles))
             if tile_index >= MAX_TILES:
                 raise ValueError("Cart Clinic artwork exceeds the writer's 128 tile slots")
-            tile_map[(y // 8) * 32 + x // 8] = tile_index
+            tile_map[(y // 8) * 32 + x // 8] = FIRST_ART_TILE + tile_index
 
     return b"".join(tiles).ljust(MAX_TILES * 16, b"\0") + tile_map + b"".join(map(rgb555, palette)).ljust(8, b"\0")
 
