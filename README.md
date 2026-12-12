@@ -6,6 +6,7 @@ files via Finder AirDrop or the Local Wi-Fi command. The console can save to
 its game library, SD card, or a compatible OpenAI DevDay cartridge.
 
 - [Local installation, build, and restore guide](docs/AIRDROP.md)
+- [Experimental EverDrive X7 file transfers through Chromatic USB](docs/everdrive-usb.md)
 - [Earlier Finder AirDrop preview](https://github.com/twodayslate/shinyrelay/releases/tag/v1.1.15-airdrop.5)
 
 The upstream Shiny Relay overview follows.

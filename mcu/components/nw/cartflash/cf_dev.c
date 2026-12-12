@@ -4437,7 +4437,14 @@ static int __attribute__((noinline)) cmd_cart_bench(int argc, char **argv)
             uint8_t e, b; unsigned mj, mn;
             if (!fpga_cmds(&e, &b, &mj, &mn)) { printf("cart: refused: no cart job on FPGA %u.%u\n", mj, mn); return 1; }
         }
-        const int r = cf_esp_arm_probe(&_Cf, argc >= 3 && !strcmp(argv[2], "flashid"));
+        int mode = 0;
+        if (argc >= 3) {
+            if (!strcmp(argv[2], "flashid")) mode = 1;
+            else if (!strcmp(argv[2], "everdrive")) mode = 2;
+            else if (!strcmp(argv[2], "everdrive-write")) mode = 3;
+            else { printf("cart: unknown probe mode\n"); return 1; }
+        }
+        const int r = cf_esp_arm_probe(&_Cf, mode);
         printf("cart: %s\n", r ? "refused (a cart job is armed)" : "probe armed; the cart power-cycles, the probe calls follow as CPX lines");
         return r ? 1 : 0;
     }
@@ -4458,7 +4465,7 @@ static int __attribute__((noinline)) cmd_cart_bench(int argc, char **argv)
     else if (!strcmp(sub, "ramdump")) { j.job = CF_JOB_RAMDUMP; j.ram_clear = 0; }      /* read only, engine cycles */
     else if (!strcmp(sub, "gbtest")) { j.job = CF_JOB_GBTEST; j.ram_clear = 0; }        /* read only: GB-timed vs engine */
     else {
-        printf("usage: cart status | probe [flashid] | px <id> <st> <b64> | backup | install | resume | restore | selftest | roundtrip   [unverified]\n"
+        printf("usage: cart status | probe [flashid|everdrive|everdrive-write] | px <id> <st> <b64> | backup | install | resume | restore | selftest | roundtrip   [unverified]\n"
                "       cart fetch <gateway path> <size> <crc32> | stage <size> <crc32> | ramdump | gbtest | power usb\n"
                "       cart save get | put | clear | test | crc | show | load <offset> <base64>\n"
                "  (export / forget / fetch: TODO, see CART_FLASH_DESIGN.md)\n");

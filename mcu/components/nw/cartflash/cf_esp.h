@@ -367,7 +367,10 @@ void    cf_esp_tick(cf_esp_t *c, uint32_t now_ms);
  *   CPX <id> <G|P> <path> <base64 body>
  * lines; the computer answers with the console command `cart px <id> <nw status> <base64>`.
  * No Wi-Fi, no http, nothing leaves the device except over that USB cable. */
-int     cf_esp_arm_probe(cf_esp_t *c, int flashid);
+/* mode: 0 read-only, 1 flash ID, 2 EverDrive read-only, 3 EverDrive SD writes.
+ * Each EverDrive program checks cartridge identity before register access;
+ * the write program also requires two save captures before write arming. */
+int     cf_esp_arm_probe(cf_esp_t *c, int mode);
 int     cf_esp_host_answer(cf_esp_t *c, const char *args);     /* "<id> <status> <b64>" */
 int     cf_probe_owns(void *user, const uint8_t *game_id);
 void    cf_probe_call(void *user, nw_esp_t *e, uint8_t id, const nw_call_t *k);

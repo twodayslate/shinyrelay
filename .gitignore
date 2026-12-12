@@ -1,0 +1,3 @@
+.venv-everdrive/
+__pycache__/
+mcu/components/nw/cartflash/host/cf_everdrive_test

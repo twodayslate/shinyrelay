@@ -1,0 +1,2 @@
+-r requirements-everdrive.txt
+pyfatfs==1.1.0

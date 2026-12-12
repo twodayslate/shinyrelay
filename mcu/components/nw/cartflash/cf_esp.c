@@ -13,6 +13,7 @@
 #include "cf_sha256.h"
 #include "cf_writer_bin.h"
 #include "cf_probe_bin.h"
+#include "cf_everdrive_bin.h"
 #include "../nw_esp.h"
 #ifdef CF_CART_CLINIC_ART
 #include "cf_cart_clinic_art.h"
@@ -2690,6 +2691,16 @@ static uint8_t writer_hud(const cf_esp_t *c)
     }
 }
 
+static const uint8_t *probe_image(const cf_esp_t *c, uint32_t *size)
+{
+    switch (c->probe_flashid) {
+    case 1: *size = sizeof cf_probe_flashid_bin; return cf_probe_flashid_bin;
+    case 2: *size = sizeof cf_everdrive_ro_bin; return cf_everdrive_ro_bin;
+    case 3: *size = sizeof cf_everdrive_rw_bin; return cf_everdrive_rw_bin;
+    default: *size = sizeof cf_probe_bin; return cf_probe_bin;
+    }
+}
+
 static uint16_t encode(cf_esp_t *c, uint8_t *o, uint16_t cap)
 {
     const cf_cmd_t *m = &c->last;
@@ -2747,8 +2758,7 @@ uint8_t cf_esp_op(void *user, uint8_t op, const uint8_t *body, uint16_t blen,
         const uint8_t *img = cf_writer_bin;
         uint32_t size = sizeof cf_writer_bin;
         if (c->probe_armed) {
-            img = c->probe_flashid ? cf_probe_flashid_bin : cf_probe_bin;
-            size = c->probe_flashid ? sizeof cf_probe_flashid_bin : sizeof cf_probe_bin;
+            img = probe_image(c, &size);
         }
         if (off > size) return NW_S_BAD_REQUEST;
         uint32_t k = size - off;
@@ -2989,19 +2999,20 @@ static int b64_dec(const char *s, uint8_t *o, size_t cap)
     return (int)k;
 }
 
-int cf_esp_arm_probe(cf_esp_t *c, int flashid)
+int cf_esp_arm_probe(cf_esp_t *c, int mode)
 {
-    if (c->armed) return CF_D_ABORTED;                      /* a cart job owns the writer */
+    if (c->armed || c->probe_armed || mode < 0 || mode > 3) return CF_D_ABORTED;
     if (!c->h.host_line) return CF_D_ABORTED;
     if (!c->pbuf) c->pbuf = malloc(CF_PB_TOTAL);          /* ~9 KB, only for the probe session */
     if (!c->pbuf) return CF_D_ABORTED;
     c->probe_armed = 1;
-    c->probe_flashid = flashid ? 1 : 0;
+    c->probe_flashid = (uint8_t)mode;
     c->probe_pending = 0;
     c->probe_end_pending = 0;
     c->probe_lines = 0;
     c->last_traffic = c->now;
-    logf_(c, "cf: probe armed (%s): netboot + cart power cycle", flashid ? "FLASH-ID build: writes ID command bytes" : "read-only");
+    static const char *const modes[] = { "read-only", "FLASH-ID build", "EverDrive read-only", "EverDrive SD writes enabled after backup" };
+    logf_(c, "cf: probe armed (%s): netboot + cart power cycle", modes[mode]);
     if (c->h.overlay_hold) c->h.overlay_hold(c->h.user, 1);     /* the probe reads with CPU reads too */
     if (c->h.boot_select) c->h.boot_select(c->h.user, 1);
     if (c->h.cart_cycle) c->h.cart_cycle(c->h.user);
@@ -3019,8 +3030,9 @@ void cf_probe_call(void *user, nw_esp_t *e, uint8_t id, const nw_call_t *k)
     cf_esp_t *c = (cf_esp_t *)user;
     c->last_traffic = c->now;
     if (k->op == NW_OP_GET && !strcmp(k->path, "cp/probe.bin")) {   /* served here, never over the line */
-        const uint8_t *img = c->probe_flashid ? cf_probe_flashid_bin : cf_probe_bin;
-        const uint16_t n = (uint16_t)(c->probe_flashid ? sizeof cf_probe_flashid_bin : sizeof cf_probe_bin);
+        uint32_t size;
+        const uint8_t *img = probe_image(c, &size);
+        const uint16_t n = (uint16_t)size;
         nw_esp_complete(e, id, NW_S_OK, 0, n, img, n);
         return;
     }
@@ -3058,7 +3070,7 @@ void cf_probe_call(void *user, nw_esp_t *e, uint8_t id, const nw_call_t *k)
     c->probe_esp = e;
     c->probe_id = id;
     c->probe_pending = 1;
-    if (!strcmp(k->path, "cp/e")) c->probe_end_pending = 1;
+    if (!strcmp(k->path, "cp/e") || !strcmp(k->path, "ed/end")) c->probe_end_pending = 1;
     c->probe_lines++;
     c->h.host_line(c->h.user, line);
 }

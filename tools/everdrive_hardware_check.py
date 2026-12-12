@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Opt-in physical check: reference OS read, new scratch file, unchanged save.
+
+Never runs from unittest discovery. --apply enables creation of one new text file.
+Requires an independently obtained local copy of the installed GBCOS.BIN.
+"""
+import argparse
+import datetime
+import json
+import os
+from pathlib import Path
+from everdrive_bridge import Console, SD, Journal, BridgeError, digest, durable, state_file
+from everdrive_fat import Fat32, Overlay
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--port',required=True)
+    p.add_argument('--output',required=True,type=Path)
+    p.add_argument('--os-reference',required=True,type=Path)
+    p.add_argument('--apply',action='store_true')
+    a=p.parse_args()
+    reference=a.os_reference.read_bytes()
+    if not reference or len(reference)>8*1024*1024:raise ValueError('Invalid OS reference size')
+    a.output.mkdir(parents=True,mode=0o700,exist_ok=False)
+    report={'sd_payload_writes_requested':a.apply,'status':'starting'}
+    state_file(a.output/'report.json',report)
+    bridge=None
+    trace=(a.output/'console.log').open('xb')
+    def record(b):trace.write(b);trace.flush()
+    try:
+        bridge=Console(a.port,write=a.apply,trace=record)
+        sd=SD(bridge)
+        report.update(sd.backup_save(a.output,progress=lambda n,s:print(f'SRAM {n}/2: {s}/256',flush=True)))
+        state_file(a.output/'report.json',report)
+        report['card']=sd.initialize()
+        print('SD initialized; reading FAT32 and independent OS reference.',flush=True)
+        overlay=Overlay(sd);fat=Fat32(overlay)
+        report['games']=[{'name':e.name,'size':e.size} for e in fat.entries(fat.resolve('Games').cluster)]
+        osdata=fat.read_file('GBCSYS/GBCOS.BIN')
+        if osdata!=reference:raise BridgeError('Installed OS differs from independently obtained reference')
+        report['os_reference_sha256']=digest(osdata)
+        print('Installed OS matches the independent reference:',digest(osdata),flush=True)
+        active=fat.read_file('GBCSYS/SAVE/Pokemon Yellow Legacy.srm')
+        durable(a.output/'active-sd-save-before.srm',active)
+        report['active_sd_save_sha256']=digest(active)
+        name='Games/Chromatic USB bridge check '+datetime.datetime.now().strftime('%Y%m%d-%H%M%S')+'.txt'
+        data=b'Shiny Relay EverDrive GB X7 USB bridge verified file transfer.\r\nOriginal game and save files retained.\r\n'
+        fat.create(name,data);fat.finish_plan()
+        report['volume_audit']=fat.audit_report
+        print('Reachable filesystem and FAT mirrors checked:',fat.audit_report,flush=True)
+        journal=Journal(a.output)
+        plan=journal.prepare(sd,overlay.changes(),[{'path':name,'size':len(data),'sha256':digest(data)}])
+        report['scratch_file']=name;report['planned_sector_writes']=len(plan['blocks'])
+        state_file(a.output/'report.json',report)
+        print('Planned scratch file:',name,'sectors:',len(plan['blocks']),flush=True)
+        if a.apply:
+            journal.commit(sd,progress=lambda stage,n,total:print(f'{stage}: {n}/{total}',flush=True))
+            verify=Fat32(Overlay(sd))
+            if verify.read_file(name)!=data:raise BridgeError('Scratch file differs after upload')
+            if verify.read_file('GBCSYS/SAVE/Pokemon Yellow Legacy.srm')!=active:raise BridgeError('Active SD save changed')
+            report['scratch_file_verified']=True
+            report['active_sd_save_unchanged']=True
+            print('New file verified; original SD save unchanged.',flush=True)
+        report['save_memory_after_sha256']=sd.verify_save()
+        report['status']='success'
+        state_file(a.output/'report.json',report)
+    except BaseException as e:
+        report['status']='failed';report['error']=str(e)
+        report['uncertain_write']=bool(bridge and bridge.uncertain)
+        state_file(a.output/'report.json',report)
+        raise
+    finally:
+        if bridge:
+            try:bridge.close();report['exit_confirmed']=True
+            except Exception as e:
+                report['exit_error']=str(e)
+                if report['status']=='success':report['status']='exit-unconfirmed'
+                print('Exit not confirmed:',e,flush=True)
+        trace.flush();os.fsync(trace.fileno());trace.close()
+        state_file(a.output/'report.json',report)
+    if report.get('exit_error'):raise BridgeError('Bridge exit was not confirmed; see report')
+    print('Complete:',a.output/'report.json',flush=True)
+
+
+if __name__=='__main__':main()
