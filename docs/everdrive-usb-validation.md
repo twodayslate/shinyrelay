@@ -6,7 +6,7 @@ in the source. See [build and usage commands](everdrive-usb.md).
 
 ## Automated checks
 
-- 19 Python host/filesystem tests passed. PyFatFS independently parsed the new
+- 20 Python host/filesystem tests passed. PyFatFS independently parsed the new
   files, long filenames and extended directories. Tests reject cross-links,
   truncated chains, inconsistent FAT copies, incorrect card identities and
   damaged journals. A mounted volume's dirty flag is retained after auditing.
@@ -15,6 +15,8 @@ in the source. See [build and usage commands](everdrive-usb.md).
   Long console commands now use paced chunks and require a complete literal echo
   before sending the line terminator. Tests inject dropped bytes and short sends;
   neither case submits the incomplete command or retries it.
+  The dedicated transport diagnostic only rewrites identical data in its
+  independently prepared fixture; tests confirm it changes no metadata or files.
 - 7 SameBoy tests passed while executing the actual assembled SM83 programs.
   These cover cartridge identity, register readback, two-pass backup gating,
   SD initialization/reads, write/readback, duplicate sequence rejection and a
@@ -77,12 +79,36 @@ targeted. A subsequent read-only console query returned power-on boot output,
 not a usable status snapshot; the hardware state remains unconfirmed.
 
 The host transport fix described above passes simulation but has **not** passed
-a repeat physical file transfer. Independent card-reader inspection and any
-necessary journal rollback must come first. Do not treat the write backend as
-qualified, or use this unresolved card for gameplay, until that inspection.
+a repeat physical file transfer. Do not treat the write backend as qualified.
 The scratch file was not confirmed published, and final post-write SRAM/save
 comparisons were not reached. Both pre-write SRAM captures and the active SD save
 are preserved privately, along with every affected sector's original bytes.
+
+## Independent card-reader inspection
+
+The card was moved to the Mac's SD reader. The complete 2 MiB game, 32 KiB save
+and 80 KiB OS were read again; all three SHA-256 values match the trusted values
+from before the USB test. They were backed up again. Additional accessible files
+were copied; macOS denied access to its protected `.Spotlight-V100` directory.
+
+The first filesystem-check attempt could not unmount because CoreDeviceService
+held the volume open. Only the identified SD card was then unmounted; no process
+was killed. `diskutil verifyVolume` ran `fsck_msdos -n` on the unmounted partition
+and returned **0**, with no errors or orphaned clusters. Its free count, 973397
+clusters, agrees with the earlier 187 reachable allocations. No repair or journal
+rollback was performed. Raw-device sector reads require permissions unavailable
+to this session, so this was an independent filesystem check, not a byte-for-byte
+comparison of the unconfirmed FAT sector.
+
+A dedicated 1536-byte transport fixture was then created through the Mac's normal
+filesystem interface. It contains zero-heavy, FAT-like and pseudorandom sectors.
+The fixture reference is stored privately. A second unmounted `fsck_msdos -n`
+check also returned **0**, and the card was safely ejected.
+
+The next physical run will first write identical bytes to the fixture's three
+data sectors, checking each readback. It must pass before the test creates a new
+file and submits any new FAT/directory metadata. The original failed transaction
+is retained; this is a new, bounded diagnostic, not a replay of its write.
 
 ## Scope
 

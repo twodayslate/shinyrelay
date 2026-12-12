@@ -182,6 +182,29 @@ class JournalTests(unittest.TestCase):
         with self.assertRaises(BridgeError):j.recover(d)
 
 
+class HardwareFixtureTests(unittest.TestCase):
+    def test_transport_diagnostic_only_rewrites_identical_fixture_data(self):
+        from everdrive_hardware_check import check_transport,FIXTURE_MAGIC,FIXTURE_PATH
+        d=Disk();o=Overlay(d);f=Fat32(o)
+        fixture=FIXTURE_MAGIC.ljust(512,b'\0')+bytes.fromhex('ffffff0f')*128+bytes(range(256))*2
+        f.create('Games/Existing.gbc',b'keep this game')
+        f.create(FIXTURE_PATH,fixture);f.finish_plan()
+        for lba,a,b,_ in o.changes():d.write_sector(lba,b)
+        original=dict(d.blocks);d.writes=[]
+        f=Fat32(Overlay(d));e=f.resolve(FIXTURE_PATH)
+        data_sectors={s for c in f.chain(e.cluster) for s in f.sectors_for(c)}
+        with tempfile.TemporaryDirectory() as t:
+            r=check_transport(d,f,Path(t)/'transport',fixture,True)
+        self.assertTrue(r['verified']);self.assertEqual(r['metadata_sectors_written'],0)
+        self.assertEqual(len(d.writes),3);self.assertTrue(set(d.writes)<=data_sectors)
+        self.assertEqual(d.blocks,original)
+        d.writes=[]
+        with tempfile.TemporaryDirectory() as t:
+            with self.assertRaisesRegex(BridgeError,'differs from its independent reference'):
+                check_transport(d,Fat32(Overlay(d)),Path(t)/'transport',fixture[:-1]+b'X',True)
+        self.assertEqual(d.writes,[])
+
+
 class HostTests(unittest.TestCase):
     def test_crc7_and_unarmed_sd_commands(self):
         self.assertEqual(SD.crc7(bytes.fromhex('4000000000')),0x95)

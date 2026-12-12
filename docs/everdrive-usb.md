@@ -8,8 +8,8 @@ supported by this implementation.
 
 **Physical write qualification is incomplete.** A file test verified its first
 sector, then stopped with an unconfirmed FAT-sector outcome. The transport fix
-is covered by simulation; card-reader inspection and a physical retest are still
-required. See the [validation report](everdrive-usb-validation.md).
+is covered by simulation; independent card-reader checks passed, and a physical
+retest is still required. See the [validation report](everdrive-usb-validation.md).
 
 The existing FPGA network window loads a small SM83 program into Game Boy work
 RAM. The real Game Boy CPU accesses the EverDrive registers and SPI controller;
@@ -177,3 +177,11 @@ the original SD save and full SRAM afterward. It leaves the scratch file in plac
 Omit `--apply` to plan only. It is not run by unittest discovery. Physical power
 interruption tests are deliberately separate; the automated interruption tests
 use simulation.
+
+After preparing the dedicated fixture with a card reader, the optional
+`--transport-fixture /path/to/transport-fixture-reference.bin` check first submits
+three identical-data sector writes to `Games/Chromatic USB transport fixture.bin`.
+It verifies the fixed marker, size, complete reference and sector readbacks, and
+journals this diagnostic separately under `transport/`. No FAT, directory or
+FSInfo sector is written by this preliminary check. The reference must match the
+installed fixture exactly; the tool never creates or substitutes one over USB.
