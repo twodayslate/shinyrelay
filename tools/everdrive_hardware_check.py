@@ -18,6 +18,14 @@ FIXTURE_PATH='Games/Chromatic USB transport fixture.bin'
 FIXTURE_MAGIC=b'SHINYRELAY X7 USB TRANSPORT FIXTURE v1\n'
 
 
+def check_latest_save(sd,reference):
+    if len(reference)!=32768:raise BridgeError('Latest-save reference must be 32 KiB')
+    # Read-only guard: this reference is never sent to the cartridge as payload.
+    if sd.backup[:32768]!=reference:
+        raise BridgeError('Current SRAM differs from the latest save reference; captures retained, stopping before SD access')
+    return digest(reference)
+
+
 def check_transport(sd,fat,directory,reference,apply):
     if len(reference)!=1536 or not reference.startswith(FIXTURE_MAGIC):
         raise BridgeError('Invalid independently prepared transport fixture')
@@ -51,10 +59,13 @@ def main():
     p.add_argument('--output',required=True,type=Path)
     p.add_argument('--os-reference',required=True,type=Path)
     p.add_argument('--transport-fixture',type=Path,help='Independent reference for the dedicated card-reader-prepared fixture')
+    p.add_argument('--latest-save-reference',type=Path,help='Stop before SD access unless the current 32 KiB save matches this backup; never restores it')
     p.add_argument('--apply',action='store_true')
     a=p.parse_args()
     reference=a.os_reference.read_bytes()
     fixture=a.transport_fixture.read_bytes() if a.transport_fixture else None
+    latest=a.latest_save_reference.read_bytes() if a.latest_save_reference else None
+    if latest is not None and len(latest)!=32768:raise ValueError('Latest-save reference must be 32 KiB')
     if not reference or len(reference)>8*1024*1024:raise ValueError('Invalid OS reference size')
     a.output.mkdir(parents=True,mode=0o700,exist_ok=False)
     report={'sd_payload_writes_requested':a.apply,'status':'starting'}
@@ -66,6 +77,8 @@ def main():
         bridge=Console(a.port,write=a.apply,trace=record)
         sd=SD(bridge)
         report.update(sd.backup_save(a.output,progress=lambda n,s:print(f'SRAM {n}/2: {s}/256',flush=True)))
+        if latest is not None:
+            report['latest_save_reference_sha256']=check_latest_save(sd,latest)
         state_file(a.output/'report.json',report)
         report['card']=sd.initialize()
         print('SD initialized; reading FAT32 and independent OS reference.',flush=True)

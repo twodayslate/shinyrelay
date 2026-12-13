@@ -183,6 +183,15 @@ class JournalTests(unittest.TestCase):
 
 
 class HardwareFixtureTests(unittest.TestCase):
+    def test_newest_save_guard_never_restores_an_older_copy(self):
+        from everdrive_hardware_check import check_latest_save
+        class Captured:
+            backup=b'N'*32768+b'X'*98304
+        self.assertEqual(check_latest_save(Captured(),b'N'*32768),digest(b'N'*32768))
+        with self.assertRaisesRegex(BridgeError,'stopping before SD access'):
+            check_latest_save(Captured(),b'O'*32768)
+        self.assertEqual(Captured.backup[:32768],b'N'*32768)
+
     def test_transport_diagnostic_only_rewrites_identical_fixture_data(self):
         from everdrive_hardware_check import check_transport,FIXTURE_MAGIC,FIXTURE_PATH
         d=Disk();o=Overlay(d);f=Fat32(o)

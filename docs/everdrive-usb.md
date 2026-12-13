@@ -191,3 +191,9 @@ It verifies the fixed marker, size, complete reference and sector readbacks, and
 journals this diagnostic separately under `transport/`. No FAT, directory or
 FSInfo sector is written by this preliminary check. The reference must match the
 installed fixture exactly; the tool never creates or substitutes one over USB.
+
+When a newer SRAM backup exists than the SD save, also pass
+`--latest-save-reference /path/to/latest-32KiB-save.sav`. After capturing SRAM
+twice, the check requires an exact match to this reference before any SD access.
+The reference is only compared locally; it is never restored automatically.
+Both SRAM captures are retained if it differs, so inspect them before proceeding.

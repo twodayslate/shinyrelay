@@ -6,7 +6,7 @@ in the source. See [build and usage commands](everdrive-usb.md).
 
 ## Automated checks
 
-- 20 Python host/filesystem tests passed. PyFatFS independently parsed the new
+- 21 Python host/filesystem tests passed. PyFatFS independently parsed the new
   files, long filenames and extended directories. Tests reject cross-links,
   truncated chains, inconsistent FAT copies, incorrect card identities and
   damaged journals. A mounted volume's dirty flag is retained after auditing.
@@ -17,6 +17,8 @@ in the source. See [build and usage commands](everdrive-usb.md).
   neither case submits the incomplete command or retries it.
   The dedicated transport diagnostic only rewrites identical data in its
   independently prepared fixture; tests confirm it changes no metadata or files.
+  A latest-save reference guard rejects changed SRAM before SD access and never
+  sends that reference to the cartridge as a write payload.
 - 7 SameBoy tests passed while executing the actual assembled SM83 programs.
   These cover cartridge identity, register readback, two-pass backup gating,
   SD initialization/reads, write/readback, duplicate sequence rejection and a
@@ -119,6 +121,11 @@ The 32 KiB adventure passed validation and differs from December 12. The active
 SD save was backed up separately; its main checksum also passes, but it differs
 from SRAM. Neither version was replaced with an older backup.
 
+The updated SRAM adventure records 8:42:18 playtime; the SD copy records 8:00:01.
+These were checked against the game's playtime symbols, rather than inferred
+from file timestamps. The newer 32 KiB SRAM backup is the required reference for
+the next diagnostic; a mismatch stops before any SD access.
+
 The installed OS again matched the independent reference. Filesystem auditing
 and fixture identity checks passed. The first identical-data write to fixture
 sector 26816 timed out, despite its entire console command being echoed intact.
@@ -135,6 +142,13 @@ regressions and ESP32 release build pass; physical qualification remains pending
 The user powered off and removed the EverDrive before the console firmware
 update, so that update cannot reset or write the cartridge. The updated save
 captures and both interrupted journals remain available privately.
+
+With the EverDrive removed, the queued-reply MCU image was installed on December
+13. A fresh full ESP backup was verified first. Both programmed flash regions
+passed hash verification, and the console boot check reported MCU 1.1.15 and
+FPGA 18.36. The installed MCU image is 1,673,136 bytes, SHA-256
+`07132919b50bc0e869608a00207964761c06f8665b916f6abe1c7697dd563004`.
+Cartridge write qualification with this image is still pending.
 
 ## Scope
 
