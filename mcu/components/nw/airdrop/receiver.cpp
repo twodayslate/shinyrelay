@@ -36,6 +36,7 @@ extern "C" {
 #include "cf_inflate.h"
 #include "cf_rc_dev.h"
 #include "cf_sha256.h"
+#include "cf_x7.h"
 #include "cwl.h"
 #include "cwl_online.h"
 #include "cwl_priv.h"
@@ -777,7 +778,7 @@ struct Transfer {
     {
         auto &self = *static_cast<Transfer *>(context);
         auto &game = self.game;
-        if (toCartridge()) cf_sha256_init(&self.hash);
+        if (toCartridge() || destination == AirDropEverDrive) cf_sha256_init(&self.hash);
         game.size = size;
         receivedBytes = 0;
         expectedBytes = size;
@@ -791,7 +792,7 @@ struct Transfer {
     {
         auto &self = *static_cast<Transfer *>(context);
         if (!self.active()) return false;
-        if (toCartridge()) cf_sha256_update(&self.hash, data, size);
+        if (toCartridge() || destination == AirDropEverDrive) cf_sha256_update(&self.hash, data, size);
         if (self.written < sizeof self.header) {
             const size_t take = std::min<size_t>(size, sizeof self.header - self.written);
             memcpy(self.header + self.written, data, take);
@@ -848,7 +849,7 @@ struct Transfer {
 
     bool finish()
     {
-        if (toCartridge()) cf_sha256_final(&hash, game.sha);
+        if (toCartridge() || destination == AirDropEverDrive) cf_sha256_final(&hash, game.sha);
         return ramHeld && written == game.size && CfRc_RamEnd(game.size) == 0;
     }
 };
@@ -1507,7 +1508,7 @@ void worker(void *)
         using Result = AirDropSaveResult;
         const auto result = saveResult.load();
         const bool complete = result == Result::SavedDevice || result == Result::AlreadyOnDevice ||
-                              result == Result::SavedCard || result == Result::PlayRequested || result == Result::SavedCartridge;
+                              result == Result::SavedCard || result == Result::PlayRequested || result == Result::SavedCartridge || result == Result::SavedEverDrive;
         const bool canceled = target == AirDropCartridge && (stop || state == AirDropCanceling);
         printf("airdrop: %s\n", canceled ? "CARTRIDGE TRANSFER CANCELED" : NwAirDrop_ResultText());
         state = canceled ? AirDropIdle : complete ? AirDropComplete : AirDropSaveFailed;
@@ -1568,6 +1569,7 @@ int command(int argc, char **argv)
         if (argc == 2 || !strcmp(argv[2], "auto")) return NwAirDrop_Start(AirDropAuto, local);
         if (!strcmp(argv[2], "device")) return NwAirDrop_Start(AirDropDevice, local);
         if (!strcmp(argv[2], "sd")) return NwAirDrop_Start(AirDropSdCard, local);
+        if (!strcmp(argv[2], "x7")) return NwAirDrop_Start(AirDropEverDrive, local);
         if (!strcmp(argv[2], "play")) return NwAirDrop_Start(AirDropPlayNow, local);
         if (!strcmp(argv[2], "cart")) return NwAirDrop_Start(AirDropCartridge, local);
     }
@@ -1592,6 +1594,7 @@ unsigned NwAirDrop_ReceivedBytes(void) { return receivedBytes.load(); }
 int NwAirDrop_Progress(void)
 {
     const auto current = state.load();
+    if (destination == AirDropEverDrive && current == AirDropSaving) return X7_Progress();
     if (current == AirDropWritingCartridge || (current == AirDropSaving && toCartridge())) return cartridgeProgress;
     const auto total = expectedBytes.load();
     return total ? int(100 * std::min(receivedBytes.load(), total) / total) : -1;
@@ -1609,6 +1612,7 @@ const char *NwAirDrop_ResultText(void)
     case Result::SavedDevice: return "SAVED ON CHROMATIC";
     case Result::AlreadyOnDevice: return "ALREADY ON CHROMATIC";
     case Result::SavedCard: return "SAVED TO SD CARD";
+    case Result::SavedEverDrive: return "SAVED TO EVERDRIVE X7";
     case Result::SavedCartridge: return "WRITTEN TO CARTRIDGE";
     case Result::PlayRequested: return "PLAY IN RAM";
     case Result::NoLibrary: return "NO CHROMATIC LIBRARY";
@@ -1617,6 +1621,7 @@ const char *NwAirDrop_ResultText(void)
     case Result::CardReadOnly: return "SD CARD IS READ ONLY";
     case Result::LibraryFullNoCard: return "LIBRARY FULL / NO CARD";
     case Result::Failed: {
+        if (destination == AirDropEverDrive && *X7_Stage()) return X7_Stage();
         const char *error = saveError;
         return error ? error : "STORAGE WRITE FAILED";
     }
@@ -1703,7 +1708,7 @@ extern "C" void NwAirDrop_Register(void)
     recoverTransfer();
     esp_console_cmd_t cmd{};
     cmd.command = "airdrop";
-    cmd.help = "Receive a ROM over AirDrop: airdrop start [auto|device|sd|play|cart]";
+    cmd.help = "Receive a ROM over AirDrop: airdrop start [auto|device|sd|play|cart|x7]";
     cmd.func = &command;
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
 }

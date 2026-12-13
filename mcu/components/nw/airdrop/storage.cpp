@@ -9,6 +9,7 @@
 extern "C" {
 #include "cf_esp.h"
 #include "cf_rc_dev.h"
+#include "cf_x7.h"
 #include "sd.h"
 }
 
@@ -99,6 +100,9 @@ Result writeToCard(const AirDropGame &game)
 
 AirDropSaveResult AirDropStore(const AirDropGame &game, AirDropDestination destination)
 {
+    if (destination == AirDropEverDrive)
+        return X7_Save(game.file, game.size, 0, 0, game.crc, game.sha)
+            ? Result::Failed : Result::SavedEverDrive;
     if (destination == AirDropPlayNow) {
         CfRc_PlayInRamSave(game.size, game.crc, game.title, 0);
         return Result::PlayRequested;

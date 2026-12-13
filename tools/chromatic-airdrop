@@ -39,6 +39,18 @@ case ${1:-} in
             *) art="$PWD/$art" ;;
         esac
         cd "$root/mcu"
+        # Migrate an existing build cache too: Kconfig defaults do not replace
+        # the old one-volume value when this destination is added.
+        python3 - <<'PY'
+from pathlib import Path
+import re
+p = Path('build/airdrop/sdkconfig')
+if p.exists():
+    old = p.read_text()
+    new = re.sub(r'(?m)^CONFIG_FATFS_VOLUME_COUNT=1$', 'CONFIG_FATFS_VOLUME_COUNT=2', old)
+    if new != old:
+        p.write_text(new)
+PY
         exec idf.py -B build/airdrop -D SDKCONFIG=build/airdrop/sdkconfig \
             -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.usbcart;sdkconfig.wifiinst;sdkconfig.airdrop' \
             -D "SHINYRELAY_CART_CLINIC_BMP=$art" \

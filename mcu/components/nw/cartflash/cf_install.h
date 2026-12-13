@@ -105,6 +105,7 @@ typedef struct {
     char     rom_sha256[65];
     /* lane sdcard1: a send to the unit's microSD card ("sd": "keep" | "play", with "file"): kinds play and save */
     uint8_t  sd;                              /* CF_SD_NONE / KEEP / PLAY */
+    uint8_t  x7;                              /* create-only EverDrive SD destination */
     char     file[61];                        /* the file's name on the card (the server's, made safe again here) */
     /* lane gamecomp1, CF_KIND_PLAY with "z": "sgz1": the image is an SGZ1 container (cf_sgz.h; size / crc32 / sha256 are
        the container's, what is downloaded); rom_size / rom_crc32 / rom_sha256 are then the game's ("game_*") */
@@ -203,6 +204,7 @@ typedef struct {
 #define CF_ARM_TOO_BIG    0x10D /* m110t: longer than the place it is for takes (nothing kept): said as that, never as memory */
 #define CF_ARM_CANT_PLAY  0x10E /* m110t: not a game this Chromatic plays (its header: the mapper, more than 4 MiB) */
 #define CF_ARM_LIB_FAIL   0x10F /* m110t: the library did not take it (a write or its read-back failed; nothing kept) */
+#define CF_ARM_X7_FAIL 0x110
 #define CF_INST_BUF 1024   /* the longest poll answer: about 615 (AES fields, a 2 MiB send, betadl blob host); lane mygames1: a card send of a packed game with its save is about 880 (serde sorts the keys, so a cut loses "z" first). Heap only while receive mode runs */
 
 typedef struct {

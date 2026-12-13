@@ -107,3 +107,9 @@ cf_devday_test: cf_devday_test.c $(CF)/cf_esp.c $(CF)/*.h $(CF)/cf_chips.c
 
 cf_everdrive_test: cf_everdrive_test.c $(CF)/cf_esp.c $(CF)/*.h
 	$(CC) $(CFLAGS) -DNW_CARTFLASH $(INC) -o $@ cf_everdrive_test.c $(CF)/cf_sha256.c $(CF)/cf_chips.c $(NW)/nw_esp.c
+
+cf_x7_fs_test: cf_x7_fs_test.c $(CF)/cf_x7_fs.c $(CF)/cf_x7_fs.h
+	$(CC) $(CFLAGS) -Wno-unused-parameter -Wno-sign-compare -Ix7stub -I../../../sdcard/host/stub -I../../../fatfs/src $(INC) -o $@ cf_x7_fs_test.c $(CF)/cf_x7_fs.c ../../../fatfs/src/ff.c ../../../fatfs/src/ffunicode.c
+
+cf_x7_runtime_test: cf_x7_runtime_test.c $(CF)/cf_x7.c $(CF)/cf_x7_fs.c $(CF)/cf_x7.h
+	$(CC) $(CFLAGS) -Wno-unused-parameter -Wno-sign-compare -Ix7stub -I../../../sdcard/host/stub -I../../../fatfs/src -I../../../fatfs/diskio -I$(OPENSSL)/include $(INC) -o $@ cf_x7_runtime_test.c $(CF)/cf_x7.c $(CF)/cf_x7_fs.c $(CF)/cf_sha256.c ../../../fatfs/src/ff.c ../../../fatfs/src/ffunicode.c -L$(OPENSSL)/lib -lcrypto

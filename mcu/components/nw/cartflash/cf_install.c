@@ -177,6 +177,10 @@ int cf_install_parse(const char *json, const char *base, cf_offer_t *o, const ch
         else if (kn > 0 && !strcmp(kd, "play")) o->kind = CF_KIND_PLAY;
         else if (kn > 0 && strcmp(kd, "rom")) { *why = "kind"; cf_offer_wipe(o); return -1; }
     }
+    if (jfind(json, "x7")) {
+        if (!jtrue(json, "x7") || (o->kind != CF_KIND_PLAY && o->kind != CF_KIND_SAVE && o->kind != CF_KIND_ROM && o->kind != CF_KIND_ROMSAVE)) { *why="x7"; cf_offer_wipe(o); return -1; }
+        o->x7=1;
+    }
     {   /* lane sdcard1: "sd": "keep" | "play" and "file": a game (kind play) or a save (kind save) for the unit's card */
         char sv[8];
         const int sn = jstr(json, "sd", sv, sizeof sv);
@@ -202,6 +206,14 @@ int cf_install_parse(const char *json, const char *base, cf_offer_t *o, const ch
             else { *why = "lib"; cf_offer_wipe(o); return -1; }
         }
     }
+    if (o->x7) {
+        if (o->sd || o->lib || jfind(json,"z")) { *why="x7"; cf_offer_wipe(o); return -1; }
+        const int fl=jstr(json,"file",o->file,sizeof o->file);
+        if(fl<1 || o->file[0]=='.' || o->file[0]==' ') { *why="file"; cf_offer_wipe(o); return -1; }
+        for(const char *p=o->file;*p;p++) if(*p<0x20 || *p>0x7e || strchr("/\\:*?\"<>|",*p)) { *why="file"; cf_offer_wipe(o); return -1; }
+        const char *dot=strrchr(o->file,'.');
+        if(!dot || dot==o->file || (o->kind==CF_KIND_SAVE ? strcasecmp(dot,".sav")&&strcasecmp(dot,".srm") : strcasecmp(dot,".gb")&&strcasecmp(dot,".gbc"))) { *why="file"; cf_offer_wipe(o); return -1; }
+    }
     if (o->kind == CF_KIND_BACKUP) {
         /* 1.0.6: nothing comes down; the blob URL takes the cart's bytes up (no size or hashes to check) */
         snprintf(o->title, sizeof o->title, TRK("YOUR  CART"));
@@ -210,11 +222,11 @@ int cf_install_parse(const char *json, const char *base, cf_offer_t *o, const ch
     if (o->kind == CF_KIND_PATCH) {
         if (jnum(json, "size", &o->size) || o->size < CF_PATCH_MIN || o->size > CF_PATCH_MAX) { *why = "size"; cf_offer_wipe(o); return -1; }
     } else if (o->kind == CF_KIND_SAVE) {
-        if (jnum(json, "size", &o->size) || (o->sd ? (o->size < 1u || o->size > CF_SD_SAVE_MAX) : o->size != 0x8000u)) { *why = "size"; cf_offer_wipe(o); return -1; }
+        if (jnum(json, "size", &o->size) || (o->sd || o->x7 ? (o->size < 1u || o->size > (o->x7 ? 131072u : CF_SD_SAVE_MAX)) : o->size != 0x8000u)) { *why = "size"; cf_offer_wipe(o); return -1; }
     } else if (o->kind == CF_KIND_ROMSAVE) {
         /* the game's part: at least 32 KiB, at most the cart's writable 1.94 MB, with its own hashes; then exactly 32 KiB of save */
         char rc[12];
-        if (jnum(json, "size", &o->size) || jnum(json, "rom_size", &o->rom_size) || o->rom_size < 0x8000u || o->rom_size > CF_INST_WRITABLE ||
+        if (jnum(json, "size", &o->size) || jnum(json, "rom_size", &o->rom_size) || o->rom_size < 0x8000u || o->rom_size > (o->x7 ? CF_PLAY_MAX-0x8000u : CF_INST_WRITABLE) ||
             o->size != o->rom_size + 0x8000u) { *why = "size"; cf_offer_wipe(o); return -1; }
         if (jstr(json, "rom_crc32", rc, sizeof rc) != 8 || !all_hex(rc, 8)) { *why = "rom_crc32"; cf_offer_wipe(o); return -1; }
         o->rom_crc32 = (uint32_t)strtoul(rc, NULL, 16);
@@ -241,7 +253,7 @@ int cf_install_parse(const char *json, const char *base, cf_offer_t *o, const ch
             o->save_crc32 = (uint32_t)strtoul(sc, NULL, 16);
         } else o->save_size = 0;
         if (CF_OBJ_SIZE(o) > (o->z ? CF_PLAY_MAX : o->sd == CF_SD_KEEP ? CF_SD_GAME_MAX : CF_PLAY_MAX) || (!o->z && CF_OBJ_SIZE(o) < 0x8000u)) { *why = "size"; cf_offer_wipe(o); return -1; }
-    } else if (jnum(json, "size", &o->size) || o->size < 0x8000u || o->size > 0x200000u) { *why = "size"; cf_offer_wipe(o); return -1; }
+    } else if (jnum(json, "size", &o->size) || o->size < 0x8000u || o->size > (o->x7 ? CF_PLAY_MAX : 0x200000u)) { *why = "size"; cf_offer_wipe(o); return -1; }
     if (jstr(json, "crc32", crc, sizeof crc) != 8 || !all_hex(crc, 8)) { *why = "crc32"; cf_offer_wipe(o); return -1; }
     o->crc32 = (uint32_t)strtoul(crc, NULL, 16);
     if (jstr(json, "sha256", o->sha256, sizeof o->sha256) != 64 || !all_hex(o->sha256, 64)) { *why = "sha256"; cf_offer_wipe(o); return -1; }
@@ -1102,6 +1114,7 @@ void cf_install_tick(cf_inst_t *c, uint32_t now)
         if (a == CF_ARM_NO_CARD) { finish(c, 0, "failed", "no card that takes it"); show_result(c, 0, TRK("NO  CARD  THAT|TAKES  IT")); return; }
         if (a == CF_ARM_CARD_FULL) { finish(c, 0, "failed", "the card is full"); show_result(c, 0, TRK("THE  CARD  IS  FULL|")); return; }
         if (a == CF_ARM_CARD_FAIL) { finish(c, 0, "failed", "the card did not take it"); show_result(c, 0, TRK("THE  CARD  DID|NOT  TAKE  IT")); return; }
+        if (a == CF_ARM_X7_FAIL) { finish(c, 0, "failed", "EverDrive transfer stopped; backup retained"); show_result(c, 0, TRK("X7 TRANSFER STOPPED|CHECK X7 RECOVERY")); return; }
         if (a == CF_ARM_LIB_FULL) { finish(c, 0, "failed", "no room to keep it"); show_result(c, 0, TRK("NO  ROOM:  DELETE|A  GAME  FIRST")); return; }
         /* m110t: every refusal says its own reason (the final gate: a trimmed game refused for its size said NOT ENOUGH MEMORY,
            the one line every unnamed refusal showed); memory only when it was memory */

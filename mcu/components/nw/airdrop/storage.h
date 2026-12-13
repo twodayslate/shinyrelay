@@ -15,7 +15,7 @@ struct AirDropGame {
 };
 
 enum class AirDropSaveResult {
-    None, SavedDevice, AlreadyOnDevice, SavedCard, PlayRequested, SavedCartridge,
+    None, SavedDevice, AlreadyOnDevice, SavedCard, PlayRequested, SavedCartridge, SavedEverDrive,
     NoLibrary, LibraryFull, NoCard, CardReadOnly, LibraryFullNoCard, Failed,
 };
 

@@ -38,6 +38,7 @@
 #include "nvs.h"
 
 #include "cf_esp.h"
+#include "cf_x7.h"
 #include "cf_fetch.h"
 #include "nw_dev.h"
 #include <stdbool.h>
@@ -409,6 +410,7 @@ static void host_frame(void *u, const uint8_t *f, uint32_t n);
  * frames before it */
 static void host_line(void *u, const char *line)
 {
+    if (X7_HostLine(line)) return;
     /* cf_esp keeps 2 spare bytes after its line (CF_PB_LINE_N + 2): the newline goes in place,
        so no second ~3 KB copy of the line exists */
     char *const m = (char *)(uintptr_t)line;
@@ -1015,6 +1017,7 @@ static int stage_read_mm(void *u, int sav, uint32_t off, uint8_t *b, uint32_t n)
 static int stage_room(void *u)
 {
     (void)u;
+    if (X7_RecoveryPending() && !CfDev_X7StoreOwner()) return 1;
     static int known = -1;
     if (known >= 0) return known;
     const esp_partition_t *p = esp_ota_get_running_partition();
@@ -1067,6 +1070,36 @@ static esp_flash_t *stage_chip(void)
         made = 1;
     }
     return &chip;
+}
+/* The inactive app's staging region holds the X7 SRAM backup and sector undo
+ * records. This is separate from the received payload, which stays in PSRAM. */
+int CfDev_X7Start(void)
+{
+    unsigned major, minor; uint8_t a, b;
+    if (!power_ok(NULL) || _Cf.armed || _Cf.probe_armed ||
+        !fpga_cmds(&a, &b, &major, &minor) || major != 18 || minor < 30)
+        return -1;
+    if (CfRc_RamReadBegin()) return -1;
+    return cf_esp_arm_probe(&_Cf, 3);
+}
+int CfDev_X7Stopped(void) { return !_Cf.probe_armed; }
+int CfDev_X7StoreBegin(void)
+{
+    if (stage_room(NULL) || _StageErasing) return -1;
+    CfRc_GameGone();
+    esp_flash_t *chip = stage_chip();
+    return !chip || esp_flash_erase_region(chip, CF_STAGE_ROM_OFF, 0x40000u) != ESP_OK ? -1 : 0;
+}
+int CfDev_X7StoreRead(uint32_t off, void *b, uint32_t n)
+{
+    if (off > 0x40000u || n > 0x40000u - off) return -1;
+    return esp_flash_read(NULL, b, CF_STAGE_ROM_OFF + off, n) == ESP_OK ? 0 : -1;
+}
+int CfDev_X7StoreWrite(uint32_t off, const void *b, uint32_t n)
+{
+    if (!CfDev_X7StoreOwner() || off > 0x40000u || n > 0x40000u - off) return -1;
+    esp_flash_t *chip = stage_chip();
+    return chip && esp_flash_write(chip, b, CF_STAGE_ROM_OFF + off, n) == ESP_OK ? 0 : -1;
 }
 /* for the Wi-Fi install (the download goes to the same area); `off` from 0x208000 */
 __attribute__((unused)) static int stage_write(uint32_t flash_off, const uint8_t *b, uint32_t n)
@@ -1228,6 +1261,7 @@ typedef struct {
     uint32_t ms_aes, ms_sha, ms_crc, n_skip;           /* the crypt share split; 256-byte pages not written (all FF on a blank area) */
     uint32_t bcrc[32];                                 /* cartspeed2: crc32 of the image's bytes in each 64 KiB block, as they came (img_blk_crc) */
     int to_ram, ram_ready;                             /* 1.1.0: a "play" send bigger than the staging area: straight into PSRAM (CfRc_Ram*) */
+    int to_x7;                                        /* whole verified download in PSRAM, then create on EverDrive */
     int to_sd, sd_have;                                /* lane sdcard1: a send to the microSD card (written as it comes, crash safe) / already there */
     sd_wr_t *sdw;
     char sd_path[SDC_PATH_MAX];
@@ -1625,10 +1659,11 @@ retry:
    0 when the staging area holds the image; CF_ARM_NO_DATA when it stopped for good */
 static int dl_for(const cf_offer_t *o)
 {
+    const int x7 = o->x7 || X7_DownloadDestination();
     if (!_DlP && !(_DlP = calloc(1, sizeof *_DlP))) return CF_ARM_WAIT;   /* (memory: a moment later) */
-    const int same = !strcmp(_Dl.id, o->id) && _Dl.size == o->size && (_Dl.crc_want == o->crc32 || (_Dl.sv_only && _Dl.crc_want == o->save_crc32));
-    if (o->kind == CF_KIND_ROMSAVE && (o->rom_size < 0x8000u || o->rom_size > CF_STAGE_ROM_MAX || o->size != o->rom_size + CF_RAM_SIZE)) return CF_D_BAD_IMAGE;
-    if (o->kind == CF_KIND_SAVE && !o->sd && o->size != CF_RAM_SIZE) return CF_D_BAD_IMAGE;
+    const int same = !strcmp(_Dl.id, o->id) && _Dl.to_x7 == x7 && _Dl.size == o->size && (_Dl.crc_want == o->crc32 || (_Dl.sv_only && _Dl.crc_want == o->save_crc32));
+    if (o->kind == CF_KIND_ROMSAVE && (o->rom_size < 0x8000u || (!x7 && o->rom_size > CF_STAGE_ROM_MAX) || o->size != o->rom_size + CF_RAM_SIZE)) return CF_D_BAD_IMAGE;
+    if (o->kind == CF_KIND_SAVE && !o->sd && !x7 && o->size != CF_RAM_SIZE) return CF_D_BAD_IMAGE;
     if (same && _Dl.st == DL_OK) return 0;
     if (same && dl_running()) return CF_ARM_WAIT;
     if (same && _Dl.st == DL_FAIL) {               /* said once; the next arm (a resume) downloads again */
@@ -1636,15 +1671,15 @@ static int dl_for(const cf_offer_t *o)
         _Dl.st = DL_IDLE; _Dl.id[0] = 0;
         return r;
     }
-    const int card = o->sd != CF_SD_NONE;            /* lane sdcard1: for the microSD card */
+    const int card = !x7 && o->sd != CF_SD_NONE;            /* lane sdcard1: for the microSD card */
     /* lane gamecomp1: an SGZ1 container is staged whole (it is at most the staging area) and unpacked from there (into PSRAM
        when it plays, onto the card as the plain game file when it is for the card) */
     const int to_sd = card && !o->z;                 /* written onto the card as it comes */
     const uint32_t osz = o->kind == CF_KIND_PLAY ? CF_OBJ_SIZE(o) : o->size;   /* lane mygames1: the game's part (a save may follow it) */
-    const int to_ram = !card && !o->z && o->kind == CF_KIND_PLAY && osz > CF_STAGE_ROM_MAX;   /* 1.1.0: too big to keep: into PSRAM */
+    const int to_ram = x7 || (!card && !o->z && o->kind == CF_KIND_PLAY && osz > CF_STAGE_ROM_MAX);   /* X7 retains the whole object in PSRAM */
     /* lane gamecomp1: a container for a unit with a library goes straight into the library when it fits there (kept, then
        played from it); else into the staging area (played in RAM only) when it fits that; else it cannot be taken */
-    cf_lib_tx_t *ptx = (!card && o->z && o->kind == CF_KIND_PLAY && o->lib != CF_LIB_NONE) ? malloc(sizeof *ptx) : NULL;   /* (lane ui110dev: "none" keeps nothing) */   /* (heap: the nw stack is small, static RAM short) */
+    cf_lib_tx_t *ptx = (!x7 && !card && o->z && o->kind == CF_KIND_PLAY && o->lib != CF_LIB_NONE) ? malloc(sizeof *ptx) : NULL;
     const int to_lib = ptx && CfRc_LibPlanStream(osz, o->title, ptx) == 0;
     if (to_lib) _Dl.tx = *ptx;
     free(ptx);
@@ -1703,8 +1738,9 @@ static int dl_for(const cf_offer_t *o)
     _Dl.size = o->size; _Dl.crc_want = o->crc32;
     /* 1.0.9: a save alone is all save; a game + save is the game, then 32 KiB of save */
     _Dl.rom_len = o->kind == CF_KIND_SAVE ? 0 : o->kind == CF_KIND_ROMSAVE ? o->rom_size : osz;
+    if (x7) _Dl.rom_len = o->size;
     /* lane mygames1: a save after the game: where it goes (its card file is opened below) */
-    _Dl.sv_len = o->kind == CF_KIND_PLAY ? o->save_size : 0;
+    _Dl.sv_len = !x7 && o->kind == CF_KIND_PLAY ? o->save_size : 0;
     _Dl.sv_from = osz; _Dl.sv_ram = 0;
     _Dl.sv_only = _Dl.sv_len && sd_have;
     if (_Dl.svw) { if (_Dl.svw->open) Sd_WriteAbort(_Dl.svw); free(_Dl.svw); _Dl.svw = NULL; }
@@ -1725,6 +1761,7 @@ static int dl_for(const cf_offer_t *o)
     _Dl.st = (!_Dl.sv_len && cf_esp_stream_pending(&_Cf, jid, NULL, &src) && src == CF_SRC_WIFI_STAGED && !strcmp(jid, o->id)) ? DL_CHECK : DL_RUN;
     _Dl.dirty = 1;
     _Dl.to_ram = to_ram; _Dl.ram_ready = 0;
+    _Dl.to_x7 = x7;
     if (to_ram) { _Dl.st = DL_RUN; _Dl.dirty = 0; }   /* nothing staged: nothing to check first, nothing to erase after */
     _Dl.to_sd = to_sd; _Dl.sd_have = 0;
     _Dl.z = o->z; _Dl.zcard = card && o->z;
@@ -2543,6 +2580,12 @@ static int ci_registered(void *u) { (void)u; return CwlOnline_Registered() ? 1 :
 static void ci_start_body(void *u, char *b, int n)
 {
     (void)u;
+    if (X7_DownloadDestination()) {
+        /* Raw objects keep the SRAM backup/journal independent of the payload.
+         * No z1 advertised: the website sends an uncompressed GB/GBC image. */
+        snprintf(b, (size_t)n, "{\"caps\":\"save1,play1,psave1,x7sd1\",\"x7\":{\"selected\":true,\"max\":4194304}}");
+        return;
+    }
     char js[96], lj[64];
     const char *caps = "", *lcaps = "";
     Sd_RecvSummary(js, sizeof js, &caps);
@@ -2873,9 +2916,70 @@ static void play_start_tick(void)
     }
     else CfRc_PlayKept();
 }
+static struct {
+    char id[33], name[64];
+    uint32_t rom_size, save_size, crc;
+    uint8_t sha[32];
+    int save_only, used;
+    volatile int state;
+    const char *error;
+} _X7Wireless;
+static void x7_wireless_worker(void *u)
+{
+    (void)u;
+    _X7Wireless.error = X7_Save(_X7Wireless.name, _X7Wireless.rom_size,
+                               _X7Wireless.save_size, _X7Wireless.save_only,
+                               _X7Wireless.crc, _X7Wireless.sha);
+    _X7Wireless.state = 2;
+    vTaskDelete(NULL);
+}
+static int x7_wireless_arm(const cf_offer_t *o)
+{
+    /* The current worker's journal is deliberately marked pending before the
+     * first write. Polling arm must wait for it, not treat that as a new fault. */
+    if (_X7Wireless.state == 1) return CF_ARM_WAIT;
+    if (o->kind == CF_KIND_PATCH || o->kind == CF_KIND_BACKUP || o->z ||
+        !o->size || o->size > CF_RC_ROM_MAX || X7_RecoveryPending()) return CF_ARM_X7_FAIL;
+    _X7Wireless.used = 1;
+    if (strcmp(_X7Wireless.id, o->id)) {
+        if (_X7Wireless.state == 1) return CF_ARM_WAIT;
+        memset(&_X7Wireless, 0, sizeof _X7Wireless);
+        _X7Wireless.used = 1;
+        snprintf(_X7Wireless.id, sizeof _X7Wireless.id, "%s", o->id);
+    }
+    if (_X7Wireless.state == 2) {
+        if (_X7Wireless.error) return CF_ARM_X7_FAIL;
+        _PlayArmed = 1;
+        return 0;
+    }
+    if (_X7Wireless.state == 1) return CF_ARM_WAIT;
+    const int d = dl_for(o);
+    if (d) return d;
+    _X7Wireless.save_only = o->kind == CF_KIND_SAVE;
+    _X7Wireless.rom_size = o->kind == CF_KIND_ROMSAVE ? o->rom_size : o->kind == CF_KIND_PLAY ? CF_OBJ_SIZE(o) : o->size;
+    _X7Wireless.save_size = o->kind == CF_KIND_ROMSAVE ? CF_RAM_SIZE : o->kind == CF_KIND_PLAY ? o->save_size : 0;
+    if (_X7Wireless.rom_size + _X7Wireless.save_size != o->size) return CF_ARM_X7_FAIL;
+    _X7Wireless.crc = o->crc32;
+    if (cf_hex32(o->sha256, _X7Wireless.sha)) return CF_ARM_X7_FAIL;
+    if (o->file[0]) snprintf(_X7Wireless.name, sizeof _X7Wireless.name, "%s", o->file);
+    else {
+        char file[64];
+        if (sdc_clean_file(o->title, _X7Wireless.save_only ? ".sav" : ".gbc", file, sizeof file)) return CF_ARM_X7_FAIL;
+        snprintf(_X7Wireless.name, sizeof _X7Wireless.name, "%s", file);
+    }
+    _X7Wireless.state = 1;
+    if (xTaskCreate(x7_wireless_worker, "x7_save", 12288, NULL, 3, NULL) != pdPASS) {
+        _X7Wireless.error = "X7 OUT OF MEMORY";
+        _X7Wireless.state = 2;
+        return CF_ARM_X7_FAIL;
+    }
+    return CF_ARM_WAIT;
+}
 static int ci_arm(void *u, const cf_offer_t *o)
 {
     (void)u;
+    if (o->x7 || X7_DownloadDestination()) return x7_wireless_arm(o);
+    _X7Wireless.used = 0;
     /* wifispeed1: the image is downloaded into the staging area and hashed; cartspeed2: on the express
        stream the cart write starts once the first 64 KiB are staged (block by block behind the
        download; block 0 and the save RAM wait for the whole image's crc32 + sha256) */
@@ -2992,6 +3096,17 @@ void CfDev_View(NwCartView_t *out)
     out->Mins = v.mins;
     out->Anyway = v.anyway;
     out->Backup = v.backup;
+    if (_X7Wireless.used && v.kind == CV_RESULT && _X7Wireless.state == 2 && !_X7Wireless.error) {
+        snprintf(out->Title, sizeof out->Title, "ON EVERDRIVE X7");
+        snprintf(out->Note, sizeof out->Note, "PLAY FROM THE|EVERDRIVE MENU");
+    }
+    if (_X7Wireless.used && v.kind == CV_RESULT && _X7Wireless.state == 2 && _X7Wireless.error)
+        snprintf(out->Note, sizeof out->Note, "%s", _X7Wireless.error);
+    if (_X7Wireless.used && v.kind == CV_INSTALLING && _X7Wireless.state == 1) {
+        snprintf(out->Title, sizeof out->Title, "SAVING TO EVERDRIVE");
+        snprintf(out->Note, sizeof out->Note, "%d%% %s", X7_Progress(), X7_Stage());
+        return;
+    }
     if (v.kind == CV_INSTALLING && v.backup) bk_note(out->Note, sizeof out->Note);
     else if (v.kind == CV_INSTALLING && _Pt && _Pt->st >= PT_ERASE && _Pt->st <= PT_MOVE) {
         /* 1.0.5: a patch: the unit reads its own cart, then patches it in its flash */
@@ -3015,6 +3130,7 @@ void CfDev_View(NwCartView_t *out)
 static cf_ota_t *_OtaP;
 void CfDev_Button(int a)
 {
+    if (X7_Active()) return;
 #if CONFIG_NW_AIRDROP
     if (a == 1 && NwAirDrop_Active()) return;
 #endif
@@ -3357,6 +3473,7 @@ retry:
 /* what keeps the update from starting now (NULL: nothing) */
 static const char *oh_busy_why(int allow_airdrop_resume)
 {
+    if (X7_Active() || X7_RecoveryPending()) return "an X7 transfer or recovery";
     if (_Cf.armed) return "a cart job is armed";
     if (_Cf.done_pending) return "a cart job's end is pending";
     if (dl_running() || (_DlP && _Dl.dirty)) return "a play download";   /* (running, or its staged copy waits to be erased) */
@@ -3410,6 +3527,7 @@ int CfDev_AirDropBusy(int cartridge) { return other_transfer_busy(cartridge); }
 static int oh_busy(void *u)
 {
     (void)u;
+    if (X7_Active() || X7_RecoveryPending()) return 1;
 #if CONFIG_NW_AIRDROP
     if (NwAirDrop_Active()) return 1;
 #endif
@@ -4115,6 +4233,11 @@ static int cmd_cart(int argc, char **argv)
 static int __attribute__((noinline)) cmd_cart_bench(int argc, char **argv)
 {
     const char *sub = argc >= 2 ? argv[1] : "status";
+    if (!strcmp(sub, "x7")) return X7_Console(argc, argv);
+    if ((X7_Active() || X7_RecoveryPending()) && strcmp(sub, "status")) {
+        puts("cart: X7 transfer/recovery owns the cartridge; use cart x7 export");
+        return 1;
+    }
     cf_job_t j = { .job = CF_JOB_NONE, .allow_unverified = 0, .ram_clear = 1, .max_retries = 2 };
     if (!strcmp(sub, "where")) { extern void CfRc_Where(void); CfRc_Where(); return 0; }   /* gamecomp1 bench */
     if (!strcmp(sub, "status")) {
@@ -4428,6 +4551,7 @@ static int __attribute__((noinline)) cmd_cart_bench(int argc, char **argv)
     }
 #endif /* CONFIG_NW_CARTFLASH_WIFI */
     if (!strcmp(sub, "probe")) {
+        if (X7_Active() || X7_RecoveryPending()) { printf("cart: X7 job/recovery owns the cartridge\n"); return 1; }
         /* the read-only probe over USB; `cart probe flashid` = step 2 (OWNER APPROVAL) */
         if (con_ensure()) {
             printf("cart: probe refused: not enough free heap for the console stream (%lu bytes free)\n",
@@ -4450,6 +4574,7 @@ static int __attribute__((noinline)) cmd_cart_bench(int argc, char **argv)
         return r ? 1 : 0;
     }
     if (!strcmp(sub, "px") && argc >= 4) {
+        if (X7_Active()) { printf("cart: on-device X7 receiver owns the response\n"); return 1; }
         char *const a = malloc(1100);    /* console lines are at most 1024 (main.c) */
         if (!a) return 1;
         snprintf(a, 1100, "%s %s %s", argv[2], argv[3], argc >= 5 ? argv[4] : "");

@@ -218,6 +218,26 @@ int main(void)
     }
 
 
+    {
+        printf("EverDrive X7 destinations\n");
+        char x7[1200], changed[1200];
+        snprintf(x7,sizeof x7,"{\"x7\":true,\"file\":\"New Game.gbc\",%s",OFFER+1);
+        check(cf_install_parse(x7,BASE,&o,&why)==1&&o.x7&&o.kind==CF_KIND_ROM&&!strcmp(o.file,"New Game.gbc"),"x7: explicit ROM destination and filename");
+        subst(changed,sizeof changed,x7,"\"size\": 262144","\"size\": 4194304");
+        check(cf_install_parse(changed,BASE,&o,&why)==1&&o.size==4194304,"x7: raw ROM up to 4 MiB");
+        subst(changed,sizeof changed,x7,"\"x7\":true","\"x7\":false");
+        check(cf_install_parse(changed,BASE,&o,&why)==-1,"x7: false flag refused");
+        subst(changed,sizeof changed,x7,"New Game.gbc","../Bad.gbc");
+        check(cf_install_parse(changed,BASE,&o,&why)==-1,"x7: traversal refused");
+        snprintf(changed,sizeof changed,"{\"kind\":\"play\",\"lib\":\"keep\",%s",x7+1);
+        check(cf_install_parse(changed,BASE,&o,&why)==-1,"x7: conflicting library destination refused");
+        snprintf(changed,sizeof changed,"{\"kind\":\"save\",\"x7\":true,\"file\":\"Backup.srm\",%s",OFFER+1);
+        subst(x7,sizeof x7,changed,"\"size\": 262144","\"size\": 131072");
+        check(cf_install_parse(x7,BASE,&o,&why)==1&&o.x7&&o.kind==CF_KIND_SAVE&&o.size==131072,"x7: full 128 KiB save file");
+        subst(changed,sizeof changed,x7,"\"size\": 131072","\"size\": 131073");
+        check(cf_install_parse(changed,BASE,&o,&why)==-1,"x7: oversized save refused");
+    }
+
     printf("nothing polls outside receive mode\n"); reset();
     run(3u * 3600u * 1000u);
     check(n_calls == 0 && n_hold_on == 0, "three hours idle: not one device call, no hold");

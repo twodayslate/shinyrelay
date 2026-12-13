@@ -95,6 +95,18 @@ TASKS = [
 CONSOLE_FUNCS = [("cf_dev.c", "cmd_cart"), ("cf_dev.c", "cmd_cart_usb"), ("cf_usb.c", "cf_usb_cmd"), ("cf_usb.c", "cf_usb_rx"),
                  ("cf_usb.c", "say"), ("cf_usb.c", "arm"), ("cf_dev.c", "usb_line"), ("cf_esp.c", "cf_esp_arm"), ("cf_esp.c", "logf_")]
 
+if ("cf_x7.c", "X7_Save") in frames:
+    # Both callers have 12 KiB stacks. Reserve 1536 for their frame, RTOS and
+    # unlisted FatFs frames; paths are heap-backed and recursion is capped at 9.
+    rpc = [("cf_x7_fs.c", "raw"), ("cf_x7.c", "read_sector"), ("cf_x7.c", "read_data"),
+           ("cf_x7.c", "command"), ("cf_x7.c", "rpc"), ("cf_x7.c", "answer")]
+    TASKS.append(("x7/airdrop", 12288, 1536, 1024, [
+        [("cf_x7.c", "X7_Save"), ("cf_x7_fs.c", "cf_x7_fs_open")] +
+        [("cf_x7_fs.c", "audit")] * 9 + [("cf_x7_fs.c", "claim"), ("cf_x7_fs.c", "fat_original"), ("cf_x7_fs.c", "original")] + rpc,
+        [("cf_x7.c", "X7_Save"), ("cf_x7_fs.c", "cf_x7_fs_plan"), ("cf_x7_fs.c", "put"),
+         ("cf_x7.c", "disk_write_"), ("cf_x7_fs.c", "cf_x7_fs_write"), ("cf_x7_fs.c", "fat_original"), ("cf_x7_fs.c", "original")] + rpc,
+    ]))
+
 bad = 0
 for k in CONSOLE_FUNCS:
     v = fr(*k)

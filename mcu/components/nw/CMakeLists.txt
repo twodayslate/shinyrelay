@@ -4,7 +4,7 @@ set(srcs "nw_dev.c" "nw_esp.c" "nw_link.c" "shl_client.c" "party_ask.c" "nw_dlbe
 set(incs ".")
 if(CONFIG_NW_CARTFLASH)
     # lane cartflash1 (DRAFT): off by default, see cartflash/cf_proto.h
-    list(APPEND srcs "cartflash/cf_esp.c" "cartflash/cf_chips.c" "cartflash/cf_dev.c" "cartflash/cf_usb.c" "cartflash/cf_sha256.c" "cartflash/cf_rc_dev.c" "cartflash/cf_fota.c" "cartflash/cf_sgz.c" "cartflash/cf_inflate.c" "cartflash/cf_lib.c")
+    list(APPEND srcs "cartflash/cf_esp.c" "cartflash/cf_chips.c" "cartflash/cf_dev.c" "cartflash/cf_usb.c" "cartflash/cf_sha256.c" "cartflash/cf_rc_dev.c" "cartflash/cf_fota.c" "cartflash/cf_sgz.c" "cartflash/cf_inflate.c" "cartflash/cf_lib.c" "cartflash/cf_x7.c" "cartflash/cf_x7_fs.c")
     if(CONFIG_NW_CARTFLASH_WIFI)
         # the Wi-Fi install ("Send to my Chromatic"): not in the USB-only build
         list(APPEND srcs "cartflash/cf_fetch.c" "cartflash/cf_install.c" "cartflash/cf_bps.c" "cartflash/cf_ota.c" "cartflash/cf_fwdone.c" "cartflash/cf_pack.c" "cartflash/cf_share.c" "cartflash/cf_share_dev.c" "cartflash/cf_sup.c")
@@ -19,7 +19,7 @@ endif()
 
 idf_component_register(SRCS ${srcs}
                     INCLUDE_DIRS ${incs}
-                    REQUIRES l10n sdcard cwl battery crc console esp_driver_uart esp_http_client esp_timer nvs_flash esp_wifi
+                    REQUIRES l10n sdcard fatfs cwl battery crc console esp_driver_uart esp_http_client esp_timer nvs_flash esp_wifi
                              esp_app_format mbedtls lwip esp_system esp_partition app_update bootloader_support spi_flash
                     PRIV_REQUIRES esp_ringbuf ${priv_reqs})
 # every function's stack frame is written next to its object (.su): tools/check_stack.py reads

@@ -27,6 +27,7 @@ typedef enum {
     AirDropSdCard,
     AirDropPlayNow,
     AirDropCartridge,
+    AirDropEverDrive,
     AirDropDestinationCount,
 } AirDropDestination;
 

@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Export the on-device X7 SRAM/undo journal without restarting the cartridge."""
+import argparse
+import base64
+import hashlib
+import re
+import struct
+import time
+import zlib
+from pathlib import Path
+
+from everdrive_bridge import durable, state_file
+
+HEADER = re.compile(rb'x7: journal ([0-9a-f]{8}) state (\d+) records (\d+) sram_crc ([0-9a-f]{8}) inflight ([0-9a-f]{8}) pending ([01]) cid ([0-9a-f]{32})')
+
+
+def decode(raw):
+    header = HEADER.search(raw)
+    if not header:
+        raise ValueError('Missing on-device journal manifest')
+    magic, state, records, sram_crc, inflight, pending, cid = header.groups()
+    report = dict(magic=int(magic, 16), state=int(state), records=int(records),
+                  sram_crc32=int(sram_crc, 16), inflight=int(inflight, 16),
+                  recovery_pending=bool(int(pending)), cid=cid.decode())
+    store = bytearray()
+    for line in raw.splitlines():
+        row = re.fullmatch(rb'x7: store ([0-9a-f]{5}) ([A-Za-z0-9+/=]+)\r?', line)
+        if not row:
+            continue
+        offset = int(row[1], 16)
+        chunk = base64.b64decode(row[2], validate=True)
+        if offset != len(store) or len(chunk) != min(96, 262144 - offset):
+            raise ValueError('Missing, repeated, or malformed export chunk')
+        store.extend(chunk)
+    end = re.search(rb'x7: export done crc32 ([0-9a-f]{8})', raw)
+    if len(store) != 262144 or not end or zlib.crc32(store) != int(end[1], 16):
+        raise ValueError('Incomplete export or incorrect store checksum')
+    if report['magic'] != 0x314a3758 or report['state'] not in (0, 1, 2) or report['records'] > 192:
+        raise ValueError('Unknown/corrupt journal; retain raw log for investigation')
+    sram = bytes(store[0x1000:0x21000])
+    if zlib.crc32(sram) != report['sram_crc32']:
+        raise ValueError('SRAM backup checksum differs; retain raw log')
+    metadata = []
+    for index in range(report['records']):
+        off = 0x21000 + index * 520
+        lba, crc = struct.unpack_from('<II', store, off)
+        before = store[off+8:off+520]
+        if zlib.crc32(before) != crc:
+            raise ValueError('Metadata backup checksum differs; retain raw log')
+        metadata.append(dict(index=index, lba=lba, before_crc32=crc))
+    report.update(store_sha256=hashlib.sha256(store).hexdigest(),
+                  sram_sha256=hashlib.sha256(sram).hexdigest(), metadata=metadata,
+                  sd_writes=False, cartridge_reset=False)
+    return report, bytes(store), sram
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--port', help='Chromatic serial console (auto-select one identified device)')
+    p.add_argument('--from-log', type=Path, help='Decode a previously captured export instead')
+    p.add_argument('--output', required=True, type=Path, help='New private backup directory')
+    args = p.parse_args()
+    if args.port and args.from_log:
+        p.error('Use either --port or --from-log')
+    args.output.mkdir(parents=True, exist_ok=False, mode=0o700)
+    if args.from_log:
+        raw = args.from_log.read_bytes()
+        durable(args.output/'console.log', raw)
+    else:
+        import serial
+        from serial.tools.list_ports import comports
+        devices = [x.device for x in comports() if x.vid == 0x374e and 0x101 <= x.pid < 0x109]
+        port = args.port or (devices[0] if len(devices) == 1 else None)
+        if not port or port not in devices:
+            p.error('Connect exactly one identified Chromatic or specify --port')
+        uart = serial.Serial(port=None, baudrate=115200, timeout=0.1, exclusive=True)
+        uart.dtr = uart.rts = False
+        uart.port = port
+        uart.open()
+        raw = bytearray()
+        try:
+            uart.write(b'\r\ncart x7 export\r\n')
+            deadline = time.monotonic() + 120
+            with (args.output/'console.log').open('xb') as log:
+                while time.monotonic() < deadline:
+                    chunk = uart.read(4096)
+                    if chunk:
+                        raw.extend(chunk);log.write(chunk);log.flush()
+                        if re.search(rb'x7: export done crc32 [0-9a-f]{8}', raw):
+                            break
+                    if b'x7: no stored backup' in raw or b'x7: transfer active' in raw:
+                        break
+        finally:
+            uart.close()
+        raw = bytes(raw)
+    # The raw evidence is retained even if validation fails. No console answer,
+    # reader command, reset, rollback, or payload write is ever sent here.
+    report, store, sram = decode(raw)
+    durable(args.output/'x7-store.bin', store)
+    durable(args.output/'everdrive-sram-128k.bin', sram)
+    state_file(args.output/'manifest.json', report)
+    print('Verified SRAM and metadata backup:', args.output)
+    if report['recovery_pending']:
+        print('Recovery is pending. Keep the EverDrive stopped; do not retry or update firmware.')
+
+
+if __name__ == '__main__':
+    main()
