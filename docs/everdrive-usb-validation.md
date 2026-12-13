@@ -67,7 +67,7 @@ that informational difference only, requires all other bytes to agree, and leave
 both sectors untouched. These stopped sessions acknowledged normal bridge exit;
 neither sent a data-write command.
 
-## Physical write check — incomplete
+## First physical write attempt — incomplete
 
 The audited card contained 105 files, 22 directories and 187 reachable clusters.
 The planned 104-byte scratch file required seven changed sectors: one previously
@@ -82,8 +82,8 @@ intended FAT change, from free to end-of-chain. No ROM or save-data sector was
 targeted. A subsequent read-only console query returned power-on boot output,
 not a usable status snapshot; the hardware state remains unconfirmed.
 
-The host transport fix described above passes simulation but has **not** passed
-a repeat physical file transfer. Do not treat the write backend as qualified.
+At that stage, console pacing passed simulation but had **not** passed
+a repeat physical file transfer. The backend was not considered qualified.
 The scratch file was not confirmed published, and final post-write SRAM/save
 comparisons were not reached. Both pre-write SRAM captures and the active SD save
 are preserved privately, along with every affected sector's original bytes.
@@ -109,10 +109,11 @@ filesystem interface. It contains zero-heavy, FAT-like and pseudorandom sectors.
 The fixture reference is stored privately. A second unmounted `fsck_msdos -n`
 check also returned **0**, and the card was safely ejected.
 
-The next physical run will first write identical bytes to the fixture's three
-data sectors, checking each readback. It must pass before the test creates a new
-file and submits any new FAT/directory metadata. The original failed transaction
-is retained; this is a new, bounded diagnostic, not a replay of its write.
+The subsequent diagnostics checked the fixture before attempting identical-data
+writes to its three sectors, with a readback after each. This stage must pass
+before the test creates a new file and submits any FAT/directory metadata. The
+original failed transaction is retained; these are separate bounded diagnostics,
+not replays of its write.
 
 ## December 13: updated save and transport investigation
 
@@ -137,7 +138,7 @@ found that the console task called `cf_esp_host_answer` directly, modifying the
 network response state and shared FPGA transmit buffer concurrently with the
 network task. Replies are now queued to the network task, which owns both. Late
 replies are rejected if the network call has already ended. The host tests, C
-regressions and ESP32 release build pass; physical qualification remains pending.
+regressions and ESP32 release build passed before the retest below.
 
 The user powered off and removed the EverDrive before the console firmware
 update, so that update cannot reset or write the cartridge. The updated save
@@ -148,12 +149,44 @@ With the EverDrive removed, the queued-reply MCU image was installed on December
 passed hash verification, and the console boot check reported MCU 1.1.15 and
 FPGA 18.36. The installed MCU image is 1,673,136 bytes, SHA-256
 `07132919b50bc0e869608a00207964761c06f8665b916f6abe1c7697dd563004`.
-Cartridge write qualification with this image is still pending.
+
+## December 13: queued-reply physical retest — passed
+
+The user reinserted the EverDrive after the firmware update. Two fresh complete
+128 KiB SRAM captures matched each other and the earlier captures. The 32 KiB
+adventure still exactly matched the required 8:42:18 reference before SD access.
+The installed OS again matched the independent Mac copy.
+
+The independently prepared 1536-byte fixture matched exactly, resolving the
+earlier identical-data write's contents. All three new identical-data writes
+were acknowledged and read back correctly. The filesystem audit checked 107
+files, 22 directories, 189 reachable clusters and the relevant FAT mirrors.
+
+A new 104-byte text file, `Games/Chromatic USB bridge check 20261213-135905.txt`,
+was then created using six changed sectors: one data sector, two FAT sectors,
+one directory sector and two FSInfo sectors. All six writes were acknowledged
+and read back, and reading the completed file returned the exact intended bytes.
+Both journals ended `committed`, with no in-flight sector.
+
+The active SD save was read again and remained byte-for-byte equal to its
+pre-write copy. A final complete 128 KiB SRAM capture matched both initial
+captures. The bridge acknowledged normal exit; the host process exited 0.
+The active SD file still records 8:00:01, while the preserved current SRAM and
+private save backup record 8:42:18. The tool did not replace either version or
+force the EverDrive OS to flush a pending save.
+
+Offline analysis of the physical USB trace and durable sector journals found
+exactly nine CMD24 commands in planned order, with no duplicates. No data sector
+belonging to the existing game, OS or active save was targeted. Their directory
+entries and FAT chains remained unchanged, as did both boot sectors. The complete
+2 MiB game was not reread over USB in this retest; its last independent full-file
+hash check was the card-reader inspection above.
 
 ## Scope
 
-This is a CLI backend, not a Finder-mounted disk. Tests establish this X7/card
-combination; other flash carts and card formats remain unsupported. No battery
-retention test, physical interrupted write, card-reader filesystem check after
-the transfer, or observed launch of a newly uploaded game was performed. Personal
-saves, raw serial logs, card identifiers and console backups are kept outside Git.
+This is a CLI backend, not a Finder-mounted disk. The physical write result is
+limited to this X7/card and the test files above; other flash carts and card
+formats remain unsupported. No large ROM upload, battery retention test, physical
+interrupted write, card-reader filesystem check after the successful transfer,
+or observed launch of a newly uploaded game was performed. Personal saves, raw
+serial logs, card identifiers and console backups are kept outside Git.

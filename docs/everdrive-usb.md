@@ -6,12 +6,13 @@ tool, not a Finder disk or a USB mass-storage device. Other flash carts, origina
 EverDrive GB revisions, SD v1 cards, exFAT and multiple FAT32 partitions are not
 supported by this implementation.
 
-**Physical write qualification is incomplete.** A file test verified its first
-sector, then stopped with an unconfirmed FAT-sector outcome. Independent
-card-reader checks passed. A later data-only test still timed out with a complete
-console echo. A fix that serializes firmware replies on the network task builds
-and passes software checks; its physical retest is pending. See the
-[validation report](everdrive-usb-validation.md).
+**A physical file-creation test passed on the attached X7/card.** The installed
+firmware serializes console replies on its network task. Three dedicated test
+sectors and a newly created text file were written and read back successfully;
+the active SD save and all 128 KiB of SRAM remained unchanged. The bridge exited
+normally. Earlier failed attempts and independent card-reader checks are retained
+in the [validation report](everdrive-usb-validation.md). Large ROM uploads and
+physical interrupted writes have not been qualified.
 
 The existing FPGA network window loads a small SM83 program into Game Boy work
 RAM. The real Game Boy CPU accesses the EverDrive registers and SPI controller;
