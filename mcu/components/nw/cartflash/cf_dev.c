@@ -39,6 +39,7 @@
 
 #include "cf_esp.h"
 #include "cf_fetch.h"
+#include "nw_dev.h"
 #include <stdbool.h>
 #include "cwl_online.h"
 #include "esp_system.h"
@@ -4452,8 +4453,8 @@ static int __attribute__((noinline)) cmd_cart_bench(int argc, char **argv)
         char *const a = malloc(1100);    /* console lines are at most 1024 (main.c) */
         if (!a) return 1;
         snprintf(a, 1100, "%s %s %s", argv[2], argv[3], argc >= 5 ? argv[4] : "");
-        const int r = cf_esp_host_answer(&_Cf, a);
-        free(a);
+        const int r = NW_ProbeAnswer(a);
+        if (r) { free(a); printf("cart: proxy answer refused (queue unavailable); not retried\n"); }
         return r ? 1 : 0;
     }
     if (!strcmp(sub, "backup")) j.job = CF_JOB_BACKUP;

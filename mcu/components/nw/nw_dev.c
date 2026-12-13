@@ -83,7 +83,7 @@ typedef struct {
     uint8_t *Body;
 } Result_t;
 
-typedef enum { kMsg_Packet, kMsg_Complete, kMsg_CartXs } MsgKind_t;
+typedef enum { kMsg_Packet, kMsg_Complete, kMsg_CartXs, kMsg_ProbeAnswer } MsgKind_t;
 
 typedef struct {
     uint8_t Kind;
@@ -91,6 +91,7 @@ typedef struct {
     union {
         uint8_t Data[255];
         Result_t Result;
+        char *ProbeAnswer;
     };
 } Msg_t;
 
@@ -511,6 +512,18 @@ void NW_OnCartXsPacket(const uint8_t *Payload, uint8_t Len)
     m.Len = Len;
     memcpy(m.Data, Payload, Len);
     if (xQueueSend(_Q, &m, 0) != pdTRUE) _PktDrop++;
+}
+
+int NW_ProbeAnswer(char *Answer)
+{
+#ifdef NW_CARTFLASH
+    if (!_Started || !_Q || !Answer) return -1;
+    const Msg_t m = {.Kind = kMsg_ProbeAnswer, .ProbeAnswer = Answer};
+    return xQueueSend(_Q, &m, pdMS_TO_TICKS(100)) == pdTRUE ? 0 : -1;
+#else
+    (void)Answer;
+    return -1;
+#endif
 }
 
 // ---------------------------------------------------------------- backend
@@ -961,6 +974,14 @@ static void NwTask(void *arg)
             _E.now = now;
             CfDev_XsStatus(m.Data, m.Len);
 #endif
+        } else if (Got && m.Kind == kMsg_ProbeAnswer) {
+#ifdef NW_CARTFLASH
+            // The console task must not race packet reception/tick or overwrite
+            // Send's shared UART buffer while a long response is being emitted.
+            if (cf_esp_host_answer(CfDev_Engine(), m.ProbeAnswer))
+                printf("cart: proxy answer refused (stale or invalid); not retried\n");
+#endif
+            free(m.ProbeAnswer);
         } else if (Got && m.Kind == kMsg_Complete) {
             const Result_t *r = &m.Result;
             if (_E.state == NW_ESP_CALLING && r->Id == _E.id) {

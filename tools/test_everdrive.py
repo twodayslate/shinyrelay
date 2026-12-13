@@ -263,6 +263,8 @@ class HostTests(unittest.TestCase):
         self.assertEqual(c.response(1),(0,b''));self.assertEqual(c.pending,7)
         c.buf=b'CPX 9 P ed/x AQAAAAA=\n'
         with self.assertRaisesRegex(BridgeError,'sequence'):c.response(2)
+        c.buf=b'cart: proxy answer refused (stale or invalid); not retried\n'
+        with self.assertRaisesRegex(BridgeError,'Firmware refused'):c.response(2)
 
     def test_readiness_queries_only_version_before_arming(self):
         class UART:

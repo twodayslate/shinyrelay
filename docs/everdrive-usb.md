@@ -7,15 +7,21 @@ EverDrive GB revisions, SD v1 cards, exFAT and multiple FAT32 partitions are not
 supported by this implementation.
 
 **Physical write qualification is incomplete.** A file test verified its first
-sector, then stopped with an unconfirmed FAT-sector outcome. The transport fix
-is covered by simulation; independent card-reader checks passed, and a physical
-retest is still required. See the [validation report](everdrive-usb-validation.md).
+sector, then stopped with an unconfirmed FAT-sector outcome. Independent
+card-reader checks passed. A later data-only test still timed out with a complete
+console echo. A fix that serializes firmware replies on the network task builds
+and passes software checks; its physical retest is pending. See the
+[validation report](everdrive-usb-validation.md).
 
 The existing FPGA network window loads a small SM83 program into Game Boy work
 RAM. The real Game Boy CPU accesses the EverDrive registers and SPI controller;
 the MCU forwards bounded requests over its existing USB serial console. This
 avoids the cartridge engine's speculative reads and requires no additional FPGA
 logic. Shiny Relay's compatible FPGA firmware is still required.
+Console replies are handed to the network task rather than completing a response
+from the console task, so multi-packet responses cannot race that task's state or
+shared FPGA transmit buffer. Long console input is paced, with its complete echo
+checked before the command's line terminator is sent.
 
 The register/SPI reference is
 [TXTReaderGB at b473b93](https://github.com/RodrigoCard/TXTReaderGB/tree/b473b93aa8e83988a23dc35e83aa2093d51cf00b/src/gb/everdrivex).

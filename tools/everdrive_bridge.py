@@ -157,6 +157,8 @@ class Console:
                 return int(m[1]),m[2].decode(),base64.b64decode(m[3],validate=True)
             if b'unknown probe mode' in line:
                 raise BridgeError('Install an MCU build containing the EverDrive bridge first')
+            if b'cart: proxy answer refused' in line:
+                raise BridgeError('Firmware refused the proxy response; command is not replayed')
             if b'cart: refused' in line or b'probe refused' in line:
                 raise BridgeError(line.decode(errors='replace'))
         raise BridgeError('USB bridge timeout; command is not replayed')

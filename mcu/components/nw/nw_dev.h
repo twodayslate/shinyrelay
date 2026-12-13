@@ -27,6 +27,10 @@ bool NW_DropClient(uint32_t wait_ms);
 void NW_OnFpgaPacket(const uint8_t *Payload, uint8_t Len);
 // cartspeed1: an express cart stream status (UART address 0x0C), handed to the cart job on the nw task
 void NW_OnCartXsPacket(const uint8_t *Payload, uint8_t Len);
+// Console probe replies must execute on the network task, which owns nw_esp
+// and its multi-packet FPGA response. Success transfers malloc ownership of
+// Answer to that task; on failure the caller must free it. No automatic retry.
+int NW_ProbeAnswer(char *Answer);
 
 // The OSD switch (SYSTEM > NETWORK). Persists in NVS ("nw", key "enabled").
 bool NW_IsEnabled(void);

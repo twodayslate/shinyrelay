@@ -1,4 +1,4 @@
-# EverDrive USB validation — December 12, 2026
+# EverDrive USB validation — December 12–13, 2026
 
 Implementation: `codex/everdrive-sd-bridge`, based on `8c6bfb7` of this fork.
 Build: ESP-IDF 5.3.4, RGBDS 1.0.4; the generated cartridge programs are included
@@ -23,6 +23,8 @@ in the source. See [build and usage commands](everdrive-usb.md).
   card that stays busy after a write. Loss of the host after a confirmed write
   halts instead of booting the EverDrive OS automatically.
 - The C image-selection/session test and existing DevDay regression test passed.
+  The proxy test also checks complete 525-byte responses across packet boundaries
+  for zero-heavy, all-ones and varied payloads, and rejects late console replies.
 - The ESP32 release build passed its stack/flash checks.
 
 Torn writes were simulated at every sector of a planned transaction. Explicit
@@ -109,6 +111,30 @@ The next physical run will first write identical bytes to the fixture's three
 data sectors, checking each readback. It must pass before the test creates a new
 file and submits any new FAT/directory metadata. The original failed transaction
 is retained; this is a new, bounded diagnostic, not a replay of its write.
+
+## December 13: updated save and transport investigation
+
+After the user played further, two new complete 128 KiB SRAM captures matched.
+The 32 KiB adventure passed validation and differs from December 12. The active
+SD save was backed up separately; its main checksum also passes, but it differs
+from SRAM. Neither version was replaced with an older backup.
+
+The installed OS again matched the independent reference. Filesystem auditing
+and fixture identity checks passed. The first identical-data write to fixture
+sector 26816 timed out, despite its entire console command being echoed intact.
+The program stopped without replay or normal exit. **No FAT, directory or FSInfo
+write was attempted in this run.** Final SRAM/save comparisons were not reached.
+
+This shows console pacing alone did not resolve the transport failure. Inspection
+found that the console task called `cf_esp_host_answer` directly, modifying the
+network response state and shared FPGA transmit buffer concurrently with the
+network task. Replies are now queued to the network task, which owns both. Late
+replies are rejected if the network call has already ended. The host tests, C
+regressions and ESP32 release build pass; physical qualification remains pending.
+
+The user powered off and removed the EverDrive before the console firmware
+update, so that update cannot reset or write the cartridge. The updated save
+captures and both interrupted journals remain available privately.
 
 ## Scope
 

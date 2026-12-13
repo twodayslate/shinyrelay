@@ -3080,7 +3080,9 @@ int cf_esp_host_answer(cf_esp_t *c, const char *args)
     unsigned id = 0, st = 0;
     int used = 0;
     if (sscanf(args, "%u %u %n", &id, &st, &used) < 2) return -1;
-    if (!c->probe_pending || id != c->probe_id || !c->probe_esp) return -1;   /* stale: the window timed it out */
+    if (!c->probe_pending || id != c->probe_id || !c->probe_esp
+        || c->probe_esp->state != NW_ESP_CALLING || c->probe_esp->id != id)
+        return -1;   /* stale: the window timed it out; do not claim completion */
     if (!c->pbuf) return -1;
     uint8_t *const body = c->pbuf + CF_PB_BODY;
     const int n = b64_dec(args + used, body, CF_PB_BODY_N);
